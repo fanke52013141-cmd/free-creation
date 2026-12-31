@@ -1,6 +1,7 @@
+import { useSaveCoordinator } from '../stores/save-coordinator'
 import { useEffect, useMemo, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
-import type { CompositeManifest } from '@shared/composite/manifest'
+import { canonicalCompositeJson, type CompositeManifest } from '@shared/composite/manifest'
 import {
   planCompositeUpgrade,
   type CompositeConnectedPort,
@@ -10,8 +11,7 @@ import { deriveGraph } from '../canvas/graph'
 import type { CompositeVersionRecord } from '@shared/composite/types'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 import {
-  isCompositeBindingBusy,
-  planCompositeInstanceBinding
+  isCompositeBindingBusy
 } from '@shared/composite/instance-binding'
 import { ensureCanvasSaved } from '../canvas/flow-asset-actions'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
@@ -24,6 +24,12 @@ interface Props {
   projectId: string
   shapeId: TLShapeId
   onClose: () => void
+}
+
+function graphStamp(): string {
+  const state=useSaveCoordinator.getState()
+  return JSON.stringify([state.generation,state.dirtyVersion,state.persistedVersion,
+    state.deps?.projectId,state.deps?.getGraphVersion?.(),state.deps?.hasUncommittedDocument?.()])
 }
 
 function versionLabel(version: string): string {
@@ -65,6 +71,7 @@ export function CompositeUpgradeDialog({
   // 不在 effect 内同步 setState（避免级联渲染），也不会残留上一次的 busy。
   const [result, setResult] = useState<{
     key: string
+    stamp?: string
     preview: CompositeUpgradePreviewResult | null
     record: CompositeVersionRecord | null
     error: string
@@ -121,6 +128,7 @@ export function CompositeUpgradeDialog({
       }
       await ensureCanvasSaved(projectId)
       if (cancelled) return
+      const stamp=graphStamp()
       const previewResult = await window.api.composite.upgradePreview({
         projectId,
         nodeId: String(shapeId),
@@ -131,7 +139,7 @@ export function CompositeUpgradeDialog({
         setResult({ key, preview: null, record: null, error: previewResult.error.message })
         return
       }
-      setResult({ key, preview: previewResult.data, record: record.data, error: '' })
+      setResult({ key, stamp, preview: previewResult.data, record: record.data, error: '' })
     })().catch((cause) => {
       if (!cancelled)
         setResult({
@@ -150,6 +158,9 @@ export function CompositeUpgradeDialog({
   const diffSummary = useMemo(() => {
     if (!impact) return []
     const lines: string[] = []
+    for(const change of impact.defaultChanged ?? [])
+      lines.push(`${change.portId}：${change.change==='removed'?'移除':change.change==='added'?'新增':'替换'}默认值`)
+    for(const group of impact.narrowedGroups ?? []) lines.push(`互斥输入：${group.portIds.join('、')}`)
     if (impact.addedInputs.length) lines.push(`新增输入：${impact.addedInputs.join('、')}`)
     if (impact.addedOutputs.length) lines.push(`新增输出：${impact.addedOutputs.join('、')}`)
     if (impact.removedInputs.length) lines.push(`移除输入：${impact.removedInputs.join('、')}`)
@@ -192,6 +203,20 @@ export function CompositeUpgradeDialog({
     setApplying(true)
     setApplyError('')
     const next: CompositeManifest = targetRecord.manifest
+    try {
+      const currentRecord = await window.api.composite.versionGet({capabilityId:next.capabilityId,version:next.version})
+      if(!currentRecord.ok || !currentRecord.data || targetRecord.contentHash !== currentRecord.data.contentHash ||
+         next.capabilityId !== currentRecord.data.manifest.capabilityId || next.version !== currentRecord.data.manifest.version ||
+         canonicalCompositeJson(next)!==canonicalCompositeJson(currentRecord.data.manifest) || active?.stamp !== graphStamp()) {
+        setApplyError('画布或目标版本已变化，请重新预检。')
+        setApplying(false)
+        return
+      }
+    } catch {
+      setApplyError('未能重新核对目标版本，未修改画布。')
+      setApplying(false)
+      return
+    }
     const latest = editor.getShape<NodeCardShape>(shapeId)
     if (!latest || latest.props.config !== shape.props.config || isCompositeBindingBusy(latest)) {
       setApplying(false)
@@ -230,18 +255,25 @@ export function CompositeUpgradeDialog({
       setApplyError('当前连线与目标版本不兼容，请重新打开升级检查。')
       return
     }
-    const mark = editor.markHistoryStoppingPoint('composite-upgrade')
     try {
-      editor.updateShape({
-        id: shapeId,
-        type: 'node-card',
-        ...planCompositeInstanceBinding(latest, next, targetRecord.contentHash)
-      } as never)
-      await ensureCanvasSaved(projectId)
+      const deps = useSaveCoordinator.getState().deps
+      const version = deps?.getGraphVersion?.()
+      if (!deps?.rebindComposite || version === undefined || !deps.ownsReadyEditor?.(editor)) {
+        setApplyError('当前画布不可用，请重新预检。')
+        return
+      }
+      const outcome = await deps.rebindComposite(editor, shapeId, next, targetRecord.contentHash, version)
+      if (outcome.status === 'live-original-storage-failure') {
+        setApplyError('升级未保存，已恢复画布中的原版本。请重试。')
+        return
+      }
+      if (outcome.status !== 'completed') {
+        setApplyError(outcome.status === 'not-admitted' ? '画布或目标版本已变化，请重新预检。' :
+          '升级结果未确认，已保留后续画布操作，请重新核对已保存版本。')
+        return
+      }
     } catch {
-      editor.bailToMark(mark)
-      await ensureCanvasSaved(projectId).catch(() => undefined)
-      setApplyError('升级未保存，已恢复画布中的原版本。请重试。')
+      setApplyError('升级结果未确认，请重新核对已保存版本。')
       return
     } finally {
       setApplying(false)

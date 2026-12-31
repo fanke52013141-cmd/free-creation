@@ -23,7 +23,7 @@ import {
   runOpsSearch
 } from './mcp-profile'
 import { COMMERCIAL_OFFLINE_EDITION } from '../shared/edition'
-import { callLocalOperation, defaultDataDirectory } from './client'
+import { callLocalOperation, createMcpOperationCaller, defaultDataDirectory } from './client'
 import { CliInputError, cliFailure, parseCliInput, writeCliResponse } from './cli'
 
 async function main(): Promise<void> {
@@ -57,6 +57,8 @@ async function main(): Promise<void> {
      * 复用同一实例会让第二个客户端抢走第一个的会话。
      */
     const createMcpServer = (): Server => {
+      // Per SDK session, not per process, user-supplied client name or SSE listener.
+      const callAsSession = createMcpOperationCaller()
       const server = new Server(
         { name: 'canvas-studio-local-agent', version: '1.0.0' },
         {
@@ -180,7 +182,7 @@ async function main(): Promise<void> {
         const clientId = clientName
           ? `mcp-${createHash('sha256').update(clientName).digest('hex').slice(0, 16)}`
           : 'mcp'
-        const response = await callLocalOperation(
+        const response = await callAsSession(
           id,
           parsed.data as { input: unknown; requestId?: string; idempotencyKey?: string },
           dataDirectory,

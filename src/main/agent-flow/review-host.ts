@@ -86,12 +86,15 @@ export class FlowReviewHost {
           replay.requestBudgetBytes !== scoped?.requestBudgetBytes ||
           (scoped && canonicalFlowJson(replay.decision.subjects) !== canonicalFlowJson([scoped.ref])))
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'review')
+      if (!scoped && !this.store.agentSubjectsCurrent(file, binding, replay))
+        throw new AgentRuntimeError('FLOW_REVIEW_RECHECK_REQUIRED', 'review')
       if (!assertReviewEvidenceForMode(this.db, input.projectId, reviewMode, replay.decision))
         throw new AgentRuntimeError('FLOW_REVIEW_NOT_READY', 'review')
       return replay.decision
     }
     const previous = this.store.latest(input.projectId, input.nodeId)
-    if (!scoped && !previous?.scopedInputPlan && previous?.signature === binding.signature) {
+    if (!scoped && !previous?.scopedInputPlan && previous?.signature === binding.signature &&
+        this.store.agentSubjectsCurrent(file, binding, previous)) {
       if (!assertReviewEvidenceForMode(this.db, input.projectId, reviewMode, previous.decision))
         throw new AgentRuntimeError('FLOW_REVIEW_NOT_READY', 'review')
       return previous.decision
@@ -190,7 +193,10 @@ export class FlowReviewHost {
           )
             return latest.ref
         }
-        return this.assets.submit({
+        if (sourceShape.props.nodeType === 'agent')
+          return this.assets.reviewAgentPort(file, source, input.nodeId, binding.signature, i,
+            {traceId:input.traceId,spanId:input.spanId}).reviewed.ref
+        return this.assets.submitForReview({
           projectId: input.projectId,
           nodeId: source.nodeId,
           portId: source.portId,
@@ -276,7 +282,7 @@ export class FlowReviewHost {
               ...(audioInput ? { audioInput } : {}),
               ...(audioVideoInput ? { audioVideoInput } : {})
             },
-            controller.signal
+            controller.signal, scoped ? verifyGrant : undefined
           ),
           controller.signal
         )

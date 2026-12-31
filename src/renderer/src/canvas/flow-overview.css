@@ -282,3 +282,22 @@
 .fo-material-over { color: #ff8b83; }
 .fo-event-revision { margin-inline-start: auto; color: var(--muted); font-size: 10px; }
 .fo-older-events { margin-top: 7px; }
+
+.fo-plan { max-width: 100%; text-align: start; font-size: inherit; min-width: 0; }
+.fo-plan form { display: grid; gap: .55rem; margin-block: .65rem; max-height: 45vh; overflow: auto; padding-inline: .2rem; }
+.fo-plan label { display: grid; gap: .22rem; }
+.fo-plan textarea, .fo-plan select { background: var(--control-surface); color: inherit; border: 1px solid var(--node-edge); border-radius: .3rem; width: 100%; min-width: 0; }
+.fo-plan textarea { min-height: 4rem; resize: vertical; }
+.fo-plan-options { display: flex; gap: .4rem; }
+.fo-plan ol { padding-inline-start: 1.4rem; overflow-wrap: anywhere; }
+.fo-plan li + li { margin-block-start: .4rem; }
+
+.fo-plan-fields {border:0; margin:0; padding:0; min-width:0; display:grid; gap:8px}
+
+.fo-method-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+.fo-method-transfer {padding:8px 10px;border:1px solid var(--border,#353941);border-radius:8px;text-align:left;min-width:0;margin-block:8px}
+.fo-method-transfer summary {cursor:pointer;font-weight:600}
+.fo-method-transfer fieldset,.fo-method-transfer>div {margin:8px 0;padding:8px;min-width:0}
+.fo-method-transfer label {display:block;margin:8px 0}
+.fo-method-transfer input,.fo-method-transfer select,.fo-method-transfer textarea {display:block;box-sizing:border-box;width:100%;max-width:100%;color:inherit;background:var(--panel,#20232a);border:1px solid var(--border,#41454f);border-radius:4px;padding:5px}
+.fo-method-transfer small {overflow-wrap:anywhere;opacity:.78}

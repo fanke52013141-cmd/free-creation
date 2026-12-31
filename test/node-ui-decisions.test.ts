@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PROVIDER_SPECS } from '@shared/types'
 import { TEXT_MERGE_SEPARATOR, mergedPrompt } from '@shared/engine/helpers'
+import { visibleOutputs } from '@shared/engine/output-visibility'
 import { speechPorts } from '@shared/engine/speech-ports'
 import { ARK_AUDIO_MODEL, type SpeechConfig } from '@shared/speech'
 import { speechPromptMode } from '../src/renderer/src/nodes/speech-prompt-mode'
@@ -22,6 +23,7 @@ const foundation = read('src/renderer/src/assets/ui-foundation.css')
 const surfaces = read('src/renderer/src/assets/ui-surfaces.css')
 const app = read('src/renderer/src/assets/app.css')
 const nodeInteractionRefinement = read('src/renderer/src/canvas/node-interaction-refinement.css')
+const nodeVisualSystem = read('src/renderer/src/canvas/node-visual-system.css')
 const nodeCardView = read('src/renderer/src/canvas/NodeCardView.tsx')
 const nodePortLayout = read('src/renderer/src/canvas/node-port-layout.ts')
 const graph = read('src/renderer/src/canvas/graph.ts')
@@ -45,6 +47,20 @@ const videoBody = read('src/renderer/src/nodes/specs/bodies/video.tsx')
 const fileBody = read('src/renderer/src/nodes/specs/bodies/file.tsx')
 const nodeUiTokens = read('src/renderer/src/canvas/node-ui-tokens.ts')
 const imageGenAdaptive = read('src/renderer/src/canvas/image-gen-adaptive.css')
+
+describe('节点悬浮命中几何稳定', () => {
+  it('精确指针悬浮仅改变描边阴影，不平移整张卡片或反向移动真实端口', () => {
+    const hover = stripComments(nodeVisualSystem).match(
+      /@media \(hover: hover\) and \(pointer: fine\) and \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}/
+    )?.[1]
+    expect(hover).toBeDefined()
+    expect(hover).not.toMatch(/--node-hover-lift|(?:^|[;{\s])translate\s*:|transition:[^;]*\btranslate\b/)
+    expect(hover).toContain('box-shadow 220ms ease')
+    expect(hover).toContain('outline-color 220ms ease')
+    expect(hover).toContain('outline-color: var(--node-edge-hover)')
+    expect(nodeInteractionRefinement).toContain('node-hover-spot')
+  })
+})
 
 describe('节点与画布滚轮路由', () => {
   it('画布捕获滚轮并交给统一路由，节点正文不自行注册竞争监听器', () => {
@@ -905,7 +921,17 @@ describe('v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈
     expect(editShared).toContain('isImageAspectRatio(typeof raw.size ===')
     // 网关两条通道各自把画幅写进自己的字段：TOAPIS 用 size，兼容网关用 aspectRatio。
     expect(gateway).toContain("if (capabilities.driver === 'toapis-task')")
-    expect(gateway).toContain('providerOptions.aspectRatio = input.config.aspectRatio')
+    // 明确选择的画幅始终优先；仅原图真实尺寸、自动尺寸/比例且非 GIF 时才取能力表的最近画幅。
+    // 同时锁定两个协议分支的真实发送字段，防止旧字符串断言遗漏自动构图或误把比例写进同步 size。
+    expect(gateway).toContain("sourceFrame && (!input.size || input.size === 'auto')")
+    expect(gateway).toContain("(!input.config.aspectRatio || input.config.aspectRatio === 'auto') && input.config.outputFormat !== 'gif'")
+    expect(gateway).toContain('ratio: closestImageAspectRatio(capabilities.ratios, autoFrame.width / autoFrame.height)')
+    expect(gateway).toContain("input.config?.aspectRatio && input.config.aspectRatio !== 'auto'")
+    expect(gateway).toContain('if (size) body.size = size')
+    expect(gateway).toContain('const ratio = framing?.ratio ?? input.config.aspectRatio')
+    expect(gateway).toContain("if (capabilities.forwardsAspectRatio && ratio && ratio !== 'auto') {")
+    expect(gateway).toContain('providerOptions.aspectRatio = ratio')
+    expect(gateway).toContain('size: pixelSize ?? input.size')
     // 同步接口只接受像素尺寸：比例串绝不能当 size 发出去。
     expect(gateway).toContain("/^\\d+x\\d+$/.test(input.size ?? '')")
   })
@@ -1169,9 +1195,18 @@ describe('v1.2 §16.30 文档真值节点：跳过运行不得静音输出，卡
 
   it('契约声明 outputSource，缺省仍是 run：旧的「失败运行不暴露产物」语义一字未动', () => {
     expect(registry).toMatch(/outputSource\?:\s*'run'\s*\|\s*'document'/)
-    expect(nodeValues).toMatch(/if \(spec\?\.outputSource !== 'document'\) \{/)
-    // 静音闸门仍在，只是不再作用在 document 型上。
-    expect(nodeValues).toContain("if (lastRun && lastRun.status !== 'success') return {}")
+    // The renderer now delegates to the shared visibility contract instead of a
+    // duplicate inline status gate. Verify the wiring AND the real decision.
+    expect(nodeValues).toMatch(/visibleOutputs\(shape,\s*spec\?\.outputSource,/)
+    const props = { nodeType: 'processor', title: 'fixture', text: '', config: '', exec: 'idle',
+      mediaId: '', mediaPath: '', mediaMime: '', w: 340, h: 260 }
+    const outputs = { 'out-text': { kind: 'text' as const, text: 'saved' } }
+    for (const status of ['running', 'failed', 'cancelled', 'skipped', 'success'] as const) {
+      const shape = { props, meta: { nodeRun: { runId: 'r', inputs: {}, startedAt: 0, status } } }
+      expect(visibleOutputs(shape, undefined, () => outputs).outputs).toEqual(status === 'success' ? outputs : {})
+      expect(visibleOutputs(shape, 'run', () => outputs).outputs).toEqual(status === 'success' ? outputs : {})
+      expect(visibleOutputs(shape, 'document', () => outputs).outputs).toEqual(outputs)
+    }
   })
 
   it('只有投影完全只读 props 的文本 / 资产节点才声明 document', () => {

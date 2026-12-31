@@ -251,3 +251,18 @@ it.skipIf(
   },
   120_000
 )
+
+it('N01 explicit run B cannot expose audio, video, or a list from earlier A; a complete current batch is the adjacent positive',()=>{
+  const item=(runId:string,index:number,total:number,kind='video')=>({mediaId:runId+'-'+index,mediaPath:runId+'/'+index,mime:kind+'/mp4',runId,createdAt:index,clipRange:{batchId:'batch-'+runId,index,total,startMs:0,endMs:50}})
+  const project=(results:ReturnType<typeof item>[])=>projectVideoClipOutputs({props:{nodeType:'video-clip',title:'range'},meta:{nodeRun:{runId:'B',status:'success',inputs:{},startedAt:2},nodeResult:JSON.stringify({kind:'media-source',version:1,results})}} as never)
+  const a=[item('A',1,2,'audio'),item('A',2,2)]
+  const first=item('B',1,2),second=item('B',2,2)
+  expect(project(a)).toEqual({})
+  const current=project([...a,first,second])
+  expect(current['out-audio']).toBeUndefined()
+  expect(current['out-video']).toMatchObject({mediaId:'B-2'})
+  expect(current['out-items']).toMatchObject({kind:'json',data:[{mediaId:'B-1'},{mediaId:'B-2'}]})
+  for(const damaged of [[first],[{...first,clipRange:{...first.clipRange,total:3}},second],[first,{...second,mediaId:first.mediaId}]]){
+    expect(project([...a,...damaged])['out-items']).toBeUndefined()
+  }
+})

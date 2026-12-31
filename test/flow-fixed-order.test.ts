@@ -402,6 +402,12 @@ describe('AF-01 fixed-order coordination', () => {
     expect(waiting.task.state).toBe('waiting')
     const child = waiting.task.children!.find((c) => c.nodeId === 'second')!
     const childView = f.host.inspect({ projectId: 'p', nodeId: 'second' })!
+    const gate=childView.humanGate!
+    expect(gate).toBeTruthy()
+    await f.host.cooperate({projectId:'p',nodeId:'second',taskId:child.taskId,
+      waitRevision:childView.waitRevision,revision:f.host.collaboration({projectId:'p',nodeId:'second'})!.revision,
+      eventId:'fixture-human-select',action:'submit',decision:'approve',gateId:gate.gateId,
+      selectedOutputs:gate.proposalRefs,text:''})
     const resumed = await f.host.run({
       ...input,
       nodeId: 'second',

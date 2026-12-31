@@ -167,10 +167,23 @@ export function readStateMachineOp(id: string, input: Record<string, unknown>): 
   }
 }
 
+function currentHumanProject(id:string,nodeId:string):ProjectFile|null {
+  const store=new CoordinationStore(getDb()),owner=store.owner(id,nodeId)
+  const run=owner?store.byTask(id,owner):null
+  return run?.stageRefresh?projects.readStageRevisionProject(id):projects.openProject(id)
+}
 /** Resolve only from trusted canvas state and the active owner, never from CLI/MCP arguments. */
 function observedHumanBinding(
   file: ProjectFile, nodeId: string, expectedRevision: number
 ): HumanTaskBinding | undefined {
+  const conflict = new AccessFailure('HUMAN_TASK_REVISION_CONFLICT', 'human-task-admission')
+  const store=new CoordinationStore(getDb()),scopedOwner=store.owner(file.meta.id,nodeId)
+  const scopedRun=scopedOwner?store.byTask(file.meta.id,scopedOwner):null
+  if(scopedRun?.stageRefresh){
+    const strict=projects.readStageRevisionProject(file.meta.id)
+    if(!strict||strict.meta.graphVersion!==file.meta.graphVersion)throw conflict
+    file=strict
+  }
   const snapshot = file.tldrawSnapshot as {
     store?: Record<string, {
       props?: { nodeType?: string; config?: string }
@@ -182,7 +195,6 @@ function observedHumanBinding(
     id, props: item.props ?? {}
   }))).get(nodeId)
   const raw = cards[nodeId]?.meta?.humanTask
-  const conflict = new AccessFailure('HUMAN_TASK_REVISION_CONFLICT', 'human-task-admission')
   let instance
   try {
     instance = typeof raw === 'string' && raw.trim() ? HumanTaskInstanceSchema.parse(JSON.parse(raw)) : null
@@ -190,13 +202,18 @@ function observedHumanBinding(
     throw conflict
   }
   if ((instance?.revision ?? 1) !== expectedRevision) throw conflict
-  if (!owner && !instance?.binding) return undefined
+  if (!owner && !instance?.binding) {
+    if(scopedRun?.stageRefresh)throw conflict
+    return undefined
+  }
   const binding = instance?.binding
   if (!binding || !owner || instance.status !== 'pending' || instance.nodeId !== nodeId ||
       binding.waitRevision !== expectedRevision || binding.taskId !== instance.scope) throw conflict
-  const store = new CoordinationStore(getDb())
   const run = store.byTask(file.meta.id, binding.runId)
-  if (!run || run.nodeId !== owner || !isCurrentHumanWait(run, nodeId, binding) ||
+  const refreshWait=run?.stageRefresh?store.currentSelectiveRefreshHumanWait(run,nodeId,cards[nodeId]?.meta):null
+  if (!run || run.nodeId !== owner || (scopedRun?.stageRefresh&&scopedRun.taskId!==run.taskId)||
+      (run.stageRefresh&&!refreshWait)||
+      !isCurrentHumanWait({...run,...(refreshWait?{selectiveRefreshHumanWait:refreshWait}:{})}, nodeId, binding) ||
       store.ownedHumanWait(run, nodeId, cards[nodeId]?.meta)?.taskId !== binding.taskId) throw conflict
   return binding
 }
@@ -214,9 +231,9 @@ export async function executeHumanTaskSubmitOp(
       'desktop-ownership',
       'project.open the target canvas first, then retry humanTask.submit'
     )
-  const current = projects.openProject(id)
-  if (!current) throw new AccessFailure('NOT_FOUND', 'read')
   const nodeId = input.nodeId as string
+  const current = currentHumanProject(id,nodeId)
+  if (!current) throw new AccessFailure('NOT_FOUND', 'read')
   const node = current.nodes.find((item) => item.id === nodeId)
   if (!node) throw new AccessFailure('NODE_NOT_FOUND', 'precheck', nodeId.slice(0, 60))
   if (node.type !== 'human-task')
@@ -260,7 +277,7 @@ export async function executeHumanTaskSubmitOp(
     (version) => {
       if (ctx.activeProjectId() !== id)
         throw new AccessFailure('RESOURCE_BUSY', 'desktop-ownership')
-      const admitted = projects.openProject(id)
+      const admitted = currentHumanProject(id,nodeId)
       if (!admitted || admitted.meta.graphVersion !== version)
         throw new AccessFailure('REVISION_CONFLICT', 'human-task-admission')
       const now = observedHumanBinding(admitted, nodeId, input.expectedRevision as number)
@@ -270,8 +287,13 @@ export async function executeHumanTaskSubmitOp(
     },
     30000
   )
-  const saved = projects.openProject(id)
+  const saved = currentHumanProject(id,nodeId)
   if (!saved) throw new AccessFailure('REVISION_CONFLICT', 'human-task-verify')
+  if(binding&&new CoordinationStore(getDb()).byTask(id,binding.runId)?.stageRefresh){
+    const now=observedHumanBinding(saved,nodeId,input.expectedRevision as number)
+    if(canonicalFlowJson(now??null)!==canonicalFlowJson(binding))
+      throw new AccessFailure('HUMAN_TASK_REVISION_CONFLICT','human-task-verify')
+  }
   const payload = (reply.result ?? {}) as { revision?: number; submissionId?: string }
   const shape = (
     saved.tldrawSnapshot as { store: Record<string, { meta?: Record<string, unknown> }> }

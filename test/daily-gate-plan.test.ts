@@ -1,4 +1,6 @@
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   mkdirSync,
@@ -10,10 +12,15 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { setImmediate as yieldIo } from 'node:timers/promises'
+import { afterEach, describe, expect, it } from 'vitest'
 
 // 源码级测试：只校验 daily-gate.cjs 的参数解析与计划生成，不启动任何真实命令、
 // 不创建 qa/ 证据。真实门禁运行由 `node scripts/daily-gate.cjs --list` 与人工/调度执行。
+// The real Git fixtures below use synchronous child processes. Yield a macrotask between
+// cases so the worker can acknowledge Vitest runner messages on slow machines.
+afterEach(async () => { await yieldIo() })
+
 const require = createRequire(import.meta.url)
 const {
   auditActions,
@@ -67,13 +74,24 @@ function writeFixture(root: string, relativePath: string, content: string): void
   writeFileSync(target, content)
 }
 
-function runSpecGate(files: Record<string, string>): { status: number; output: string } {
+function fixtureGit(directory: string, ...args: string[]): string {
+  const result = spawnSync('git', args, { cwd: directory, encoding: 'utf8', windowsHide: true })
+  if (result.status !== 0) throw new Error(result.stderr)
+  return result.stdout.trim()
+}
+
+function runSpecGate(
+  files: Record<string, string>,
+  change?: (root: string) => void,
+  args: string[] = []
+): { status: number; output: string } {
   const directory = mkdtempSync(join(tmpdir(), 'canvas-spec-gate-'))
   try {
     const gate = join(directory, 'scripts', 'check-specs.mjs')
     mkdirSync(dirname(gate), { recursive: true })
     mkdirSync(join(directory, 'docs'), { recursive: true })
     copyFileSync(resolve('scripts/check-specs.mjs'), gate)
+    copyFileSync(resolve('scripts/spec-source-fingerprint.mjs'), join(dirname(gate), 'spec-source-fingerprint.mjs'))
     if (!files['AGENTS.md']) writeFixture(directory, 'AGENTS.md', '# Fixture constitution\n')
     for (const extra of [
       'docs/NODE_COMPLIANCE_MATRIX.md',
@@ -87,7 +105,38 @@ function runSpecGate(files: Record<string, string>): { status: number; output: s
       if (!files[extra]) writeFixture(directory, extra, '# Fixture\n\n> status: draft\n> last-verified: unverified\n')
     }
     for (const [relativePath, content] of Object.entries(files)) writeFixture(directory, relativePath, content)
-    return runNode(gate, directory)
+    for (const entry of ['docs/ENGINEERING_GUIDE.md', 'docs/BACKLOG.md']) writeFixture(directory, entry, '# Navigation\n')
+    writeFixture(directory, 'test/probe.test.ts', 'export {}\n')
+    const rules = Array.from({ length: 8 }, (_, i) => ({
+      id: 'EP-0' + (i + 1), ownerDoc: 'docs/entry.md', anchor: 'ep-0' + (i + 1),
+      status: 'open', implementation: 'partial', scope: 'fixture', tests: ['test/probe.test.ts'],
+      evidence: [], gaps: ['fixture not a product acceptance']
+    }))
+    writeFixture(directory, 'docs/entry.md', rules.map((r) => '## ' + r.id).join('\n'))
+    writeFixture(directory, 'docs/protocol-trace.json', JSON.stringify({ rules }))
+    fixtureGit(directory, 'init', '-q')
+    fixtureGit(directory, 'add', '.')
+    fixtureGit(directory, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'fixture base')
+    const sha = fixtureGit(directory, 'rev-parse', 'HEAD')
+    // The production script has a pinned initial review; this isolated test has its own actual Git base.
+    writeFileSync(gate, readFileSync(gate, 'utf8').replace(
+      /const INITIAL_BASELINE = '[0-9a-f]{40}'/, "const INITIAL_BASELINE = '" + sha + "'"
+    ))
+    const legacy: Record<string, unknown> = {}
+    for (const [path, body] of Object.entries(files)) {
+      if (!/^(?:> )?status: active$/m.test(body)) continue
+      const get = (name: string) => new RegExp('^(?:> )?' + name + ': (.+)$', 'm').exec(body)?.[1] ?? null
+      legacy[path] = {
+        bodySha256: createHash('sha256').update(body).digest('hex'),
+        baselineCommit: get('baseline-commit'), verificationEvidence: get('verification-evidence'),
+        lastVerified: get('last-verified'), implementation: 'partial', verificationLayers: [], gaps: ['fixture baseline']
+      }
+    }
+    writeFixture(directory, 'docs/spec-inventory.json', JSON.stringify({ sourceCommit: sha, legacy, revisions: {}, migrations: {} }))
+    fixtureGit(directory, 'add', '.')
+    fixtureGit(directory, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'fixture reviewed index')
+    change?.(directory)
+    return runNode(gate, directory, args)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -334,6 +383,127 @@ describe('规范元数据门禁', () => {
   })
 })
 
+describe('G01-G05/G08 真实 Git 规范维护反例', () => {
+  const today = new Date().toISOString().slice(0, 10)
+  const nested = 'docs/deep/中文 路径.md'
+  const original = '# 活跃规范\n> status: active\n> last-verified: ' + today + '\n\n## 重复标题\n## 重复标题\n[自链接](#重复标题-1)\n'
+  it('G01 recursive non-SPEC active enters the exact readonly list; lost metadata fails', () => {
+    const base = runSpecGate({ [nested]: original }, undefined, ['--list'])
+    expect(base.status).toBe(0)
+    expect(base.output).toContain(nested)
+    expect(base.output).toContain('legacy-gap-not-current-verification')
+    for (const field of ['status', 'last-verified']) {
+      const bad = runSpecGate({ [nested]: original }, (root) => {
+        writeFixture(root, nested, original.replace(new RegExp('^> ' + field + ': .+\\n','m'), ''))
+      })
+      expect(bad.status).toBe(1)
+      expect(bad.output).toContain(nested)
+      expect(bad.output).toMatch(/失去 status|last-verified/)
+    }
+  })
+  it('G01 committed active cannot silently downgrade, delete or replace its reviewed inventory', () => {
+    for (const mutate of [
+      (root: string) => writeFixture(root, nested, original.replace('status: active','status: historical')),
+      (root: string) => rmSync(join(root,nested)),
+      (root: string) => {
+        const path = join(root,'docs/spec-inventory.json')
+        const index = JSON.parse(readFileSync(path,'utf8'))
+        delete index.legacy[nested]
+        writeFileSync(path, JSON.stringify(index))
+      }
+    ]) {
+      const denied = runSpecGate({ [nested]: original }, mutate)
+      expect(denied.status).toBe(1)
+      expect(denied.output).toMatch(/失去 status|原始 active 集合/)
+    }
+  })
+  it('G04 real links, duplicate Chinese headings and spaces; fake fenced/inline links ignored', () => {
+    const prose = original + '[中文路径](<中文 路径.md#重复标题-1>)\n' +
+      '~~~markdown\n[假链接](missing.md)\n~~~\n' +
+      String.fromCharCode(96) + '[假链接](missing.md)' + String.fromCharCode(96) + '\n'
+    expect(runSpecGate({ [nested]: prose }).status).toBe(0)
+    for (const value of ['[失效标题](#不存在)\n','[失效文件](missing.md)\n']) {
+      const denied = runSpecGate({ [nested]: prose + value })
+      expect(denied.status).toBe(1)
+      expect(denied.output).toMatch(/失效本地/)
+    }
+  })
+  it('G05 newly introduced active or fake baseline/receipt cannot pass, including committed status', () => {
+    const unfounded = '# New\n> status: active\n> last-verified: ' + today + '\n> baseline-commit: fffffffffff\n> verification-evidence: ../entry.md\n'
+    for (const commit of [false,true]) {
+      const denied = runSpecGate({},(root) => {
+        writeFixture(root,nested,unfounded)
+        if (commit) {
+          fixtureGit(root,'add','.')
+          fixtureGit(root,'-c','user.name=Fixture','-c','user.email=fixture@invalid','commit','-qm','unreviewed active')
+        }
+      })
+      expect(denied.status).toBe(1)
+      expect(denied.output).toContain('baseline-commit 无法解析')
+      expect(denied.output).toContain('缺结构化证据')
+    }
+  })
+  it('G05 an object present only in a developer clone cannot be a current baseline', () => {
+    const denied = runSpecGate({}, (root) => {
+      const tree = fixtureGit(root, 'rev-parse', 'HEAD^{tree}')
+      const orphan = fixtureGit(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid',
+        'commit-tree', tree, '-m', 'unpublished local baseline')
+      expect(fixtureGit(root, 'cat-file', '-t', orphan)).toBe('commit')
+      writeFixture(root, nested, original.replace('> status: active', '> status: active\n> baseline-commit: ' + orphan))
+    }, ['--list'])
+    expect(denied.status).toBe(1)
+    expect(denied.output).toContain('baseline-commit 不在当前候选历史')
+    expect(denied.output).toContain('"baselineStatus": "outside-history"')
+  })
+  it('G02 missing status on pre-existing SPEC fails, G03 impossible UTC date fails', () => {
+    const missing = runSpecGate({ 'OLD_SPEC.md': '# Missing status\n> last-verified: ' + today })
+    expect(missing.status).toBe(1)
+    expect(missing.output).toContain('缺少合法的 status')
+    const impossible = runSpecGate({ 'OLD_SPEC.md': original.replace(today,'2026-02-30') })
+    expect(impossible.status).toBe(1)
+    expect(impossible.output).toContain('缺少合法的 last-verified')
+  })
+  it('G05 a well-shaped but nonexistent receipt, forged candidate and unverified test cannot promote a rule', () => {
+    const denied = runSpecGate({ [nested]: original }, (root) => {
+      writeFixture(root,nested,original+'\nNew normative behavior\n')
+      const indexPath = join(root,'docs/spec-inventory.json')
+      const index = JSON.parse(readFileSync(indexPath,'utf8'))
+      index.revisions[nested] = {
+        implementation: 'partial', verificationLayers: ['unit'], gaps: ['desktop unverified'],
+        tests: [{path: 'test/probe.test.ts',name: 'not a real passing assertion'}],
+        receipt: 'docs/spec-evidence/fake.json'
+      }
+      writeFileSync(indexPath, JSON.stringify(index))
+      const rawSha = 'a'.repeat(64)
+      writeFixture(root,'docs/spec-evidence/fake-report.json',JSON.stringify({
+        kind: 'canvasspec-named-assertion-projection@1', rawReportSha256: rawSha, success:true,testResults:[]
+      }))
+      writeFixture(root,'docs/spec-evidence/fake.json',JSON.stringify({
+        candidate: 'f'.repeat(40), projection: 'docs/spec-evidence/fake-report.json',
+        rawReportSha256: rawSha, localReceiptSha256: 'b'.repeat(64), projectionSha256:
+          createHash('sha256').update(readFileSync(join(root,'docs/spec-evidence/fake-report.json'))).digest('hex')
+      }))
+    })
+    expect(denied.status).toBe(1)
+    expect(denied.output).toContain('缺同一干净候选')
+  })
+  it('G08 duplicate clause, missing test and empty evidence on closed clause independently fail', () => {
+    for (const bad of ['duplicate','test','evidence']) {
+      const denied = runSpecGate({},(root) => {
+        const path = join(root,'docs/protocol-trace.json')
+        const trace = JSON.parse(readFileSync(path,'utf8'))
+        if (bad === 'duplicate') trace.rules.push(trace.rules[0])
+        else if (bad === 'test') trace.rules[0].tests = ['test/nonexistent.test.ts']
+        else { trace.rules[0].status = 'closed'; trace.rules[0].gaps = [] }
+        writeFileSync(path, JSON.stringify(trace))
+      })
+      expect(denied.status).toBe(1)
+      expect(denied.output).toContain('EP-01')
+      expect(denied.output).toContain(bad === 'duplicate' ? 'ID 无效或重复' : bad === 'test' ? '测试路径失效' : '缺可核验')
+    }
+  })
+})
+
 describe('业务动作分母审计 fixture', () => {
   it('IPC 解析兼容 CRLF、制表符、空白与双引号', () => {
     const source = 'export const IPC = {\r\n\tProject\t: {\r\n\t\tlist : "project:list",\r\n\t},\r\n}'
@@ -394,4 +564,44 @@ describe('验收入口必需脚本预检', () => {
       rmSync(directory, { recursive: true, force: true })
     }
   })
+})
+
+it('G05 rejects a readable historical object across a real shallow boundary without calling it foreign', () => {
+  const fallback = mkdtempSync(join(tmpdir(), 'canvas-spec-depth-one-'))
+  try {
+    runSpecGate({}, (repo) => {
+      const baseline = fixtureGit(repo, 'rev-parse', 'HEAD^')
+      writeFixture(repo, 'docs/ANCESTRY_SPEC.md', [
+        '# Synthetic ancestry probe', '> status: active',
+        '> last-verified: ' + new Date().toISOString().slice(0, 10),
+        '> baseline-commit: ' + baseline
+      ].join('\n'))
+      fixtureGit(repo, 'add', '.')
+      fixtureGit(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'probe')
+      const shallowRepo = join(fallback, 'shallow')
+      fixtureGit(fallback, 'clone', '--depth=1', '--no-local', pathToFileURL(repo).href, shallowRepo)
+      // A promisor remote or cached object can make the historical object readable
+      // without supplying the missing ancestry between it and the checked-out tip.
+      fixtureGit(shallowRepo, 'fetch', '--depth=1', '--no-tags', 'origin', baseline)
+      expect(fixtureGit(shallowRepo, 'rev-parse', '--is-shallow-repository')).toBe('true')
+      expect(fixtureGit(shallowRepo, 'rev-list', '--count', 'HEAD')).toBe('1')
+      expect(fixtureGit(shallowRepo, 'rev-parse', '--verify', baseline + '^{commit}')).toBe(baseline)
+      expect(spawnSync('git', ['merge-base', '--is-ancestor', baseline, 'HEAD'], { cwd: shallowRepo }).status).toBe(1)
+      expect(spawnSync('git', ['merge-base', '--is-ancestor', baseline, 'HEAD'], { cwd: repo }).status).toBe(0)
+      const result = spawnSync(process.execPath, ['scripts/check-specs.mjs', '--list'], { cwd: shallowRepo, encoding: 'utf8', windowsHide: true })
+      expect(result.status).toBe(1)
+      const list = JSON.parse(result.stdout) as {
+        shallow: boolean
+        rows: Array<{ path: string; baselineStatus: string }>
+        errors: Array<{ path: string; message: string }>
+      }
+      expect(list.shallow).toBe(true)
+      expect(list.rows.find((r) => r.path === 'docs/ANCESTRY_SPEC.md')?.baselineStatus).toBe('shallow-unresolved')
+      for (const path of ['docs/spec-inventory.json', 'docs/ANCESTRY_SPEC.md']) {
+        expect(list.errors.some((e) => e.path === path && /浅克隆.*完整历史/.test(e.message))).toBe(true)
+      }
+    })
+  } finally {
+    rmSync(fallback, { recursive: true, force: true })
+  }
 })

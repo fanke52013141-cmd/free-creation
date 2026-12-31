@@ -1,3 +1,5 @@
+import { compileFlowGraph } from '../src/shared/agent-flow/flow-graph-compiler'
+import {pelicanGraph} from './harness/agent-flow/stage-workspace/pelican-graph'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { webcrypto } from 'node:crypto'
 import { agentExecutor } from '../src/shared/engine/executors/agentFlow'
@@ -183,4 +185,38 @@ describe('Agent shares the registered node executor', () => {
     expect(request).not.toHaveProperty('humanConfirmed')
     expect(f.updateResult).toHaveBeenCalled()
   })
+})
+
+it('H06 card rerun cannot approve candidates with a generic marker',async()=>{
+  const f=context()
+  f.shape.meta={agentTask:JSON.stringify({...f.task,code:'HUMAN_ADOPTION_REQUIRED'})}
+  expect(await agentExecutor(f.ctx)).toMatchObject({status:'failed',diagnosticPhase:'input'})
+  f.ctx.expectedAgentResume={taskId:f.task.taskId,waitRevision:f.task.waitRevision}
+  expect(await agentExecutor(f.ctx)).toMatchObject({status:'failed',diagnosticPhase:'input'})
+  expect(f.runFlowAgent).not.toHaveBeenCalled()
+  f.ctx.expectedAgentResume={...f.ctx.expectedAgentResume,adoptionDigest:'a'.repeat(64),adoptionEventId:'reviewed-fixture'}
+  await agentExecutor(f.ctx)
+  expect(f.runFlowAgent.mock.calls[0][0]).toMatchObject({eventId:'reviewed-fixture',adoptionDigest:'a'.repeat(64)})
+})
+
+
+it('D7: selected method executes through the ordinary node gateway as a fresh, pinned start, never a continue, even at a human wait',async()=>{
+  const f=context(),compiled=compileFlowGraph(pelicanGraph())
+  const node=compiled.nodes.find(n=>n.id===compiled.coordinatorNodeId)!
+  f.ctx.node.id=node.id
+  f.shape.props.config=node.config
+  f.ctx.expectedMethodStart={definitionId:'d7-method',version:1,contentHash:'sha256:'+'1'.repeat(64),coordinatorNodeId:node.id}
+  const dispatcher=f.runFlowAgent
+  f.shape.meta={agentTask:JSON.stringify({...f.task,state:'completed'})}
+  await agentExecutor(f.ctx)
+  expect(dispatcher).toHaveBeenCalledTimes(1)
+  expect(dispatcher.mock.calls[0][0]).toMatchObject({projectId:'project',nodeId:node.id,action:'start',methodVersion:f.ctx.expectedMethodStart})
+  expect(dispatcher.mock.calls[0][0]).not.toHaveProperty('humanConfirmed')
+  f.shape.meta={agentTask:JSON.stringify(f.task)}
+  expect(await agentExecutor(f.ctx)).toMatchObject({status:'failed',diagnosticPhase:'input'})
+  expect(dispatcher).toHaveBeenCalledTimes(1)
+  f.shape.meta={}
+  f.ctx.expectedMethodStart={...f.ctx.expectedMethodStart,coordinatorNodeId:'other'}
+  expect(await agentExecutor(f.ctx)).toMatchObject({status:'failed',diagnosticPhase:'input'})
+  expect(dispatcher).toHaveBeenCalledTimes(1)
 })

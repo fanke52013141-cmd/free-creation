@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 232,
-    "canvasActions": 49,
-    "externalOperations": 212
+    "ipcChannels": 264,
+    "canvasActions": 50,
+    "externalOperations": 242
   },
   "totals": {
-    "actions": 281,
+    "actions": 314,
     "byPhase": {
-      "external": 221,
-      "excluded": 60
+      "external": 253,
+      "excluded": 61
     }
   },
   "actions": {
@@ -96,9 +96,10 @@
     "ipc.flowAgents.graph": {
       "label": "外部建图幽灵预览（FlowGraph + 全 34 节点 graph.patch.propose）",
       "channel": "flow-agents:graph",
-      "gui": "项目级外部建图预览面板（确认落画布/取消）",
+      "gui": "描述任务建流程；项目级外部建图预览面板（确认落画布/取消）",
       "phase": "external",
       "external": [
+        "flowPlan.suggest",
         "flowGraph.preview",
         "flowGraph.list",
         "flowGraph.discard",
@@ -156,6 +157,26 @@
       ],
       "note": "F8：外部只经启动时创建的那一个宿主实例运行；start/continue 先做模型工具调用预检，预检失败时零模型请求；运行身份 requestId/trace/span 由 main 生成",
       "channel": "flow-agents:run"
+    },
+    "ipc.flowAgents.adoptionPreview": {
+      "label": "人工采用候选预览",
+      "channel": "flow-agents:adoption-preview",
+      "gui": "Agent Flow 总览 / 人工采用确认",
+      "phase": "external",
+      "external": [
+        "flowAgent.run"
+      ],
+      "note": "外部 continue 同一宿主预览、校验固定版本、列出所有候选并请求真人确认；媒体或超长候选必须回到总览完整核对，不开放绕过确认的预览授权。"
+    },
+    "ipc.flowAgents.adoptionReceipt": {
+      "label": "人工采用续跑回执恢复",
+      "channel": "flow-agents:adoption-receipt",
+      "gui": "Agent Flow 总览 / 刷新及重启恢复",
+      "phase": "external",
+      "external": [
+        "flowAgent.run"
+      ],
+      "note": "GUI 按原决定事件读取固定回执；外部使用原请求身份重放同一 continue，由宿主读取同一回执，不再次确认或推进；不向任意调用者暴露事件回执。"
     },
     "ipc.flowAgents.inspect": {
       "label": "Flow 查看",
@@ -449,7 +470,7 @@
       "external": [
         "project.open"
       ],
-      "note": "画布切换先完成保存与生图交接。CLI/MCP 的 project.open 等待同一个桌面宿主确认。"
+      "note": "CLI/MCP 的 project.open 与 GUI 共用保存和项目内单节点生成交接；后台队列按原项目/节点/运行重新核对占用。未完成输入交互、Pi 授权或受控流程仍要求原画布。"
     },
     "ipc.project.save": {
       "label": "保存项目",
@@ -525,7 +546,7 @@
       "external": [
         "project.close"
       ],
-      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接独立生图继续运行。"
+      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接的独立生成任务在程序内继续，不转移受控流程，不表示应用退出后仍可运行。"
     },
     "ipc.project.export": {
       "label": "导出项目",
@@ -1849,6 +1870,17 @@
       ],
       "note": "F6：与运行取消同一 run.cancel 协议（请求与确认分离）"
     },
+    "canvas.chat.output-policy": {
+      "label": "固定已完成回复或恢复自动输出",
+      "gui": "对话设置 / 下游输出",
+      "phase": "external",
+      "external": [
+        "chat.read",
+        "chat.messages",
+        "graph.patch"
+      ],
+      "note": "chat.patch 的 chat.output.freeze/auto 按来源会话和输出版本比较交换；冻结校验消息索引、完整状态和会话时间。目录不含正文；旧 delivery 操作不再支持。"
+    },
     "canvas.chat.edit-message": {
       "label": "编辑/重新生成消息",
       "gui": "对话侧栏",
@@ -2688,6 +2720,303 @@
       "phase": "excluded",
       "external": [],
       "note": "AF-07 运行器内部账本写入：持久化已完成节点运行结果供续跑回放，不是外部业务动作"
+    },
+    "ipc.flowStage.list": {
+      "label": "环节试稿 · 列出分支",
+      "channel": "flow-stage:list",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.list"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.get": {
+      "label": "环节试稿 · 读取指定分支",
+      "channel": "flow-stage:get",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.get"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.open": {
+      "label": "环节试稿 · 打开试稿",
+      "channel": "flow-stage:open",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.open"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.save": {
+      "label": "环节试稿 · 保存试稿",
+      "channel": "flow-stage:save",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.save"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.fork": {
+      "label": "环节试稿 · 历史另存",
+      "channel": "flow-stage:fork",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.fork"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.archive": {
+      "label": "环节试稿 · 归档分支",
+      "channel": "flow-stage:archive",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.archive"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.context": {
+      "label": "环节试稿 · 预览模型信息范围",
+      "channel": "flow-stage:context",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.context"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.discuss": {
+      "label": "环节试稿 · 仅讨论不采用",
+      "channel": "flow-stage:discuss",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.discuss"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.discussionScope": {
+      "label": "环节试稿 · 当前模型许可范围",
+      "channel": "flow-stage:discussionScope",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.discussionScope"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.authorizeDiscussion": {
+      "label": "环节试稿 · 申请模型发送许可",
+      "channel": "flow-stage:authorizeDiscussion",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.authorizeDiscussion"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.revokeDiscussion": {
+      "label": "环节试稿 · 撤销模型发送许可",
+      "channel": "flow-stage:revokeDiscussion",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.revokeDiscussion"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.requestAccess": {
+      "label": "环节试稿 · 请求本机外部主体访问",
+      "channel": "flow-stage:requestAccess",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.requestAccess"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.revokeAccess": {
+      "label": "环节试稿 · 撤销外部访问",
+      "channel": "flow-stage:revokeAccess",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.revokeAccess"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.feature": {
+      "label": "环节试稿 · 当前项目是否启用试稿",
+      "channel": "flow-stage:feature",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.feature"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.previewAdoption": {
+      "label": "环节试稿 · 核对采用预览",
+      "channel": "flow-stage:previewAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.previewAdoption"
+      ],
+      "note": "仅记当前精确凭据；外部默认不返回原稿与试稿"
+    },
+    "ipc.flowStage.applyAdoption": {
+      "label": "环节试稿 · 申请本人采用",
+      "channel": "flow-stage:applyAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.applyAdoption"
+      ],
+      "note": "原生对话框逐页核对原稿/试稿、版本与范围，默认拒绝；不自动继续"
+    },
+    "ipc.flowStage.inspectAdoption": {
+      "label": "环节试稿 · 查询修订",
+      "channel": "flow-stage:inspectAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.inspectAdoption"
+      ],
+      "note": "只读元数据；允许按授权的阶段定位未结回执"
+    },
+    "ipc.flowStage.recoverAdoption": {
+      "label": "环节试稿 · 恢复已决定的修订",
+      "channel": "flow-stage:recoverAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.recoverAdoption"
+      ],
+      "note": "不重做人工决定；不发模型请求"
+    },
+    "ipc.flowStage.cancelAdoption": {
+      "label": "环节试稿 · 取消或撤回未发布修订",
+      "channel": "flow-stage:cancelAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.cancelAdoption"
+      ],
+      "note": "已发布不可回滚，同一意图重放只读当前记录"
+    },
+    "ipc.flowStage.listRevisionHistory": {
+      "label": "环节试稿 · 核对已批准的历史正式稿",
+      "channel": "flow-stage:listRevisionHistory",
+      "gui": "环节工作台 / 历史正式版本",
+      "phase": "external",
+      "external": [
+        "flowStage.revisionHistory.list"
+      ],
+      "note": "仅同运行、阶段、原有权限下的版本元数据"
+    },
+    "ipc.flowStage.cloneRevisionHistory": {
+      "label": "环节试稿 · 从历史建立独立试稿",
+      "channel": "flow-stage:cloneRevisionHistory",
+      "gui": "环节工作台 / 历史正式版本",
+      "phase": "external",
+      "external": [
+        "flowStage.revisionHistory.clone"
+      ],
+      "note": "外部须本人核对历史稿；不改变正式稿，不执行，不继承新分支访问许可"
+    },
+    "ipc.flowStage.refreshApply": {
+      "label": "选择性刷新 · 申请本人刷新",
+      "channel": "flow-stage:refreshApply",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.apply"
+      ],
+      "note": "真实桌面逐页审核完整范围及费用，不复用采用许可"
+    },
+    "ipc.flowStage.refreshInspect": {
+      "label": "选择性刷新 · 查询原刷新回执",
+      "channel": "flow-stage:refreshInspect",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.inspect"
+      ],
+      "note": "仅原受信主体与当前活动项目可读，禁止自动再发"
+    },
+    "ipc.flowStage.refreshPreview": {
+      "label": "选择性刷新 · 核对待刷新范围和费用",
+      "channel": "flow-stage:refreshPreview",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.preview"
+      ],
+      "note": "只读范围与确定费用上限；未知费用拒绝"
+    },
+    "ipc.flowStage.refreshRecover": {
+      "label": "选择性刷新 · 核对已发刷新",
+      "channel": "flow-stage:refreshRecover",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.recover"
+      ],
+      "note": "只核实原已发命令及确定提交，不补发或执行未发波次"
+    },
+    "ipc.flowStage.refreshDiscover": {
+      "label": "选择性刷新 · 读取实际待刷新环节和版本",
+      "channel": "flow-stage:refreshDiscover",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.discover"
+      ],
+      "note": "仅原受信主体回执、严格已保存运行与固定版本元数据，不读取私稿正文和不创建授权"
+    },
+    "ipc.flowStage.refreshResume": {
+      "label": "选择性刷新 · 继续本次人工提交",
+      "channel": "flow-stage:refreshResume",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.resume"
+      ],
+      "note": "真实新人工任务已经提交且原精确范围许可仍有效；禁止客户端伪造提交及跨重开发送"
+    },
+    "ipc.flowAgents.methodExport": {
+      "label": "流程方法包 · 固定版本导出",
+      "channel": "flow-method:export",
+      "gui": "流程总览 / 流程方法包",
+      "phase": "external",
+      "external": [
+        "flowMethod.export"
+      ],
+      "note": "当前已保存且显式启用项目，固定 definition/version/hash；只导出可迁移结构与绑定槽，不包含私稿、密钥、模型连接或历史数据。"
+    },
+    "ipc.flowAgents.methodInspect": {
+      "label": "流程方法包 · 本机解析绑定界面",
+      "channel": "flow-method:inspect",
+      "gui": "流程总览 / 导入方法包",
+      "phase": "excluded",
+      "reason": "本机所选文件内容的纯格式/绑定槽呈现和下拉候选列表；外部通过同一严格 flowMethod.importPreview 进行包/目标绑定业务校验，不需要模拟文件选择，也不写预览或请求模型。"
+    },
+    "ipc.flowAgents.methodImportPreview": {
+      "label": "流程方法包 · 重新绑定生成建图预览",
+      "channel": "flow-method:import-preview",
+      "gui": "流程总览 / 导入方法包",
+      "phase": "external",
+      "external": [
+        "flowMethod.importPreview"
+      ],
+      "note": "当前已保存且显式启用目标项目；逐槽验证，不自动确认、落画布、运行或继承授权。"
     }
   }
 }

@@ -46,7 +46,11 @@ export function specialistWorkbench(input: SpecialistWorkbenchFacts): FlowAgentW
   const parent = input.parent && input.parent.taskId === snapshot.coordinatorTaskId && input.parent.projectId === projectId
     ? input.parent : null
   const stage = parent?.config.graph?.nodes.find((node) => node.nodeId === agentNodeId)
-  const currentChild = parent?.children.findLast((child) => child.nodeId === agentNodeId)
+  const revisionPending = parent?.stageRevision?.newTaskId === taskId
+  // A keeps the old official binding until B. A provisional newer task ID cannot
+  // become the stage's current child merely because it was appended last.
+  const currentChild = parent?.children.findLast((child) => child.nodeId === agentNodeId &&
+    (!parent.stageRevision || child.taskId !== parent.stageRevision.newTaskId))
   const stageRows = parent?.stageDeliveries?.filter((row) => row.nodeId === agentNodeId && row.taskId === taskId) ?? []
   const currentStage = stageRows.find((row) => !row.stale)
   const fixedOrder = parent?.config.executionMode === 'fixed-order'
@@ -71,7 +75,8 @@ export function specialistWorkbench(input: SpecialistWorkbenchFacts): FlowAgentW
     !currentStage && (stageRows.some((row) => row.stale) ||
       parent?.reworkHistory?.some((row) => row.nodeId === agentNodeId && row.taskId === taskId && row.stale)) ||
     parent?.skippedNodeIds?.includes(agentNodeId) ||
-    currentChild && currentChild.taskId !== taskId && currentChild.taskId !== snapshot.parentTaskId
+    parent?.stageRefreshRequired?.includes(agentNodeId) ||
+    !revisionPending && currentChild && currentChild.taskId !== taskId && currentChild.taskId !== snapshot.parentTaskId
   )
   const receipts = (): FlowCommandReceipt[] =>
     input.receipts().filter((receipt) => receipt.projectId === projectId && receipt.taskId === taskId)
@@ -98,6 +103,7 @@ export function specialistWorkbench(input: SpecialistWorkbenchFacts): FlowAgentW
   if (task.state === 'completed' && !stale) {
     const output = workbenchRefs(record.outputRefs)
     const proof = (): FlowAgentWorkbenchDelivery => {
+      if (revisionPending) return pending()
       if (!output.length || !sameRefs(output, record.outputRefs) || !input.outputsAvailable(output))
         return unavailable('AGENT_OUTPUT_UNVERIFIED')
       if (snapshot.config.interactionMode === 'collaborative' && !input.humanAccepted(output))
@@ -165,6 +171,14 @@ export function specialistWorkbench(input: SpecialistWorkbenchFacts): FlowAgentW
         stageProof.data.definitionRevision !== `sha256:${parent.scopeRevision}` ||
         !sameRefs(stageProof.data.outputRefs, output)
       ) return unavailable('AGENT_OUTPUT_UNVERIFIED')
+      // A manually revised task has an independent revision attempt, not an invented
+      // loop or review round. Bind its new fixed record, not the historical receipt.
+      if (snapshot.revisionOf &&
+          (currentChild.stageRevisionRound !== snapshot.revisionOf.round ||
+           stageProof.data.sourceRevisionId !== snapshot.revisionOf.revisionId ||
+           !stageProof.data.previousRefs?.length ||
+           !stageProof.data.humanDecided))
+        return unavailable('AGENT_OUTPUT_UNVERIFIED')
       if ((fixedOrder?.requireHumanDecision || (pinMatches && contract.data.approval === 'human')) &&
           !stageProof.data.humanDecided) {
         reviewPending = true

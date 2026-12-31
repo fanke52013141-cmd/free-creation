@@ -1,7 +1,10 @@
 # 即梦 Dreamina CLI：图片节点和视频节点的参数表
 
 > status: active
-> last-verified: 2026-12-14
+> last-verified: 2026-12-29
+> verification-scope: 即梦本地镜像能力与命令参数边界，图片默认分辨率/编辑、视频首尾帧与禁止混用；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 
 适用范围：Free Creation 的本机 `dreamina-cli` 通道。以下是本次从官方发布入口取到的 **1.4.22** 的命令行契约，不是网页版、火山方舟 API 或第三方代理的模型目录。共核对 **9 个图片模型、8 个视频模型**。其中 7 个图片模型可编辑，6 个视频模型支持多参考，7 个支持首尾双帧，8 个都支持单首帧。命令列出某型号，不代表本机已经安装、该账号可以生成、队列可用或已实机付费验证。
 

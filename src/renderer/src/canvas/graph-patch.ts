@@ -1,3 +1,4 @@
+import { chatBodySettingsOnly } from '@shared/agent-access/chat-output-guard'
 import { agentNodeConfigIssue } from '@shared/agent-access/node-config-fields'
 import { MAX_VIDEO_MARKERS, readVideoMarkers } from '@shared/video-markers'
 import { isCompositeBindingBusy, planCompositeInstanceBinding } from '@shared/composite/instance-binding'
@@ -198,6 +199,8 @@ export function planGraphPatch(
   for (let index = 0; index < ops.length; index++) {
     const op = ops[index]
     if (op.action === 'node.create') {
+      if (op.nodeType === 'chat' && op.text !== undefined && !chatBodySettingsOnly('', op.text))
+        return fail(index, 'INVALID_INPUT', 'chat.patch required')
       const spec = getNodeType(op.nodeType)
       // `composite` 是内部节点类型：不进入创建面板，但允许以固定 manifest 快照
       // 或固定版本引用（W3，main 预解析发布仓库）插入实例。
@@ -272,6 +275,8 @@ export function planGraphPatch(
       const id = refToId.get(op.nodeId) ?? idOf(op.nodeId)
       const node = nodes.get(id)
       if (!node || !node.exists) return fail(index, 'NODE_NOT_FOUND', op.nodeId)
+      if (node.nodeType === 'chat' && op.text !== undefined && !chatBodySettingsOnly(node.text,op.text))
+        return fail(index, 'INVALID_INPUT', 'chat.patch required')
       const spec = getNodeType(node.nodeType)
       if (!spec) return fail(index, 'NODE_TYPE_INVALID', node.nodeType)
       if (op.videoMarker && !spec.ports.out.some((port) => port.type === 'video'))

@@ -154,7 +154,36 @@ export function installBrowserMock(): void {
     }
   }
 
+  const desktopWorkspaceOnly=async():Promise<{ok:false;error:{code:string;message:string}}>=>({ok:false as const,error:{code:'WORKSPACE_DESKTOP_REQUIRED',message:'环节试稿需要真实桌面；浏览器不模拟授权、落盘或发送。'}})
   const mockApi: WindowApi = {
+    flowStageList:desktopWorkspaceOnly,
+    flowStageGet:desktopWorkspaceOnly,
+    flowStageOpen:desktopWorkspaceOnly,
+    flowStageSave:desktopWorkspaceOnly,
+    flowStageFork:desktopWorkspaceOnly,
+    flowStageArchive:desktopWorkspaceOnly,
+    flowStageContext:desktopWorkspaceOnly,
+    flowStageDiscuss:desktopWorkspaceOnly,
+    flowStageDiscussionScope:desktopWorkspaceOnly,
+    flowStageAuthorizeDiscussion:desktopWorkspaceOnly,
+    flowStageRevokeDiscussion:desktopWorkspaceOnly,
+    flowStageRequestAccess:desktopWorkspaceOnly,
+    flowStageRevokeAccess:desktopWorkspaceOnly,
+    flowStageFeature:desktopWorkspaceOnly,
+    flowStageListRevisionHistory:desktopWorkspaceOnly,
+    flowStageCloneRevisionHistory:desktopWorkspaceOnly,
+    flowStageRefreshPreview:desktopWorkspaceOnly,
+    flowStageRefreshApply:desktopWorkspaceOnly,
+    flowStageRefreshInspect:desktopWorkspaceOnly,
+    flowStageRefreshRecover:desktopWorkspaceOnly,
+    flowStageRefreshDiscover:desktopWorkspaceOnly,
+    flowStageRefreshResume:desktopWorkspaceOnly,
+    flowStagePreviewAdoption:desktopWorkspaceOnly,
+    flowStageApplyAdoption:desktopWorkspaceOnly,
+    flowStageInspectAdoption:desktopWorkspaceOnly,
+    flowStageRecoverAdoption:desktopWorkspaceOnly,
+    flowStageCancelAdoption:desktopWorkspaceOnly,
+
     piCapabilities: async (input) =>
       input.action === 'list'
         ? { ok: true, data: { skills: [], servers: [], binding: { skills: [], tools: [] } } }
@@ -173,10 +202,18 @@ export function installBrowserMock(): void {
     commitLocalAgentDesktop: async () => ({ ok: false }),
     reportLocalAgentTask: () => {},
     buildFlowAgent: async () => notImplementedInDemo('画布建图'),
+    suggestFlowPlan: async () => notImplementedInDemo('自然语言建图预览'),
+    // Method packages are a real-desktop boundary. Demo must not synthesize an export,
+    // target bindings or a saved preview for any of these new operations.
+    exportFlowMethod: async () => notImplementedInDemo('流程方法包导出（请在桌面应用中使用）'),
+    inspectFlowMethod: async () => notImplementedInDemo('流程方法包核对（请在桌面应用中使用）'),
+    importFlowMethodPreview: async () => notImplementedInDemo('流程方法包导入预览（请在桌面应用中使用）'),
     graphFlowAgent: async (input) =>
       input.action === 'list' ? { ok: true, data: [] } : notImplementedInDemo('外部建图预览'),
     reviewFlowAssets: async () => notImplementedInDemo('资产审核'),
     runFlowAgent: async () => notImplementedInDemo('画布 Agent 执行'),
+    previewFlowAdoption:async()=>notImplementedInDemo('人工采用预览'),
+    readFlowAdoptionReceipt:async()=>notImplementedInDemo('历史回执'),
     inspectFlowAgent: async () => ({ ok: true, data: null }),
     flowRunOverview: async ({ projectId }) => ({ ok: true, data: { projectId, overview: null } }),
     controlFlowDispatch: async () => ({

@@ -63,7 +63,7 @@ export interface GatewayClient {
   ): Promise<IpcEnvelope<import('../agent-flow/builder').BuildPreview | null>>
   stopFlowAgent?(input: import('../agent-flow/desktop-tasks').FlowAgentStop): Promise<IpcEnvelope<import('../agent-flow/desktop-tasks').FlowAgentView | null>>
   runFlowAgent?(
-    input: import('../agent-flow/desktop-tasks').FlowAgentRun
+    input: import('../agent-flow/method-contracts').FlowMethodGuiRun
   ): Promise<IpcEnvelope<import('../agent-flow/desktop-tasks').FlowAgentReply>>
   // ── 模型网关 ──
   listProviders(): Promise<IpcEnvelope<ProviderSummary[]>>

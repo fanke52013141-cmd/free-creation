@@ -35,6 +35,9 @@ vi.mock('../src/renderer/src/canvas/node-page-index', () => ({
   })
 }))
 vi.mock('../src/renderer/src/nodes/nodeValues', () => ({
+  projectNodeVisibility: (shape: { props: { text: string } }) => ({kind:'normal',outputs:{
+    'out-text': {kind:'text',text:shape.props.text}
+  }}),
   projectNodeOutputs: (shape: { props: { text: string } }) => ({
     'out-text': { kind: 'text', text: shape.props.text }
   })

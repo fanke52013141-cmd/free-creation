@@ -210,12 +210,13 @@ function* walk(
       const config = node.config ?? ''
       if (!configs.has(config)) configs.set(config, invocationOf(config))
       const call = configs.get(config)
+      const referencePath = `graph.nodes.${nextPositions.join('.graph.nodes.')}.config`
       const unresolved = (detail: string): CompositeExpansionIssue => ({
         code: 'COMPOSITE_REF_NOT_RESOLVED',
         phase: 'input',
-        path: `graph.nodes.${nextPositions.join('.graph.nodes.')}.config`,
+        path: referencePath,
         nodeId: nextPositions[0],
-        message: detail
+        message: referencePath + '：' + detail
       })
       if (!call) return unresolved('内部组合节点固定版本配置缺失或无效')
 

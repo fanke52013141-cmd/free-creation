@@ -46,6 +46,7 @@ export interface HumanDecisionPrompt {
   title: string
   message: string
   confirmText: string
+  cancelText?:string
 }
 
 const clip = (value: string, max: number): string =>
@@ -132,7 +133,7 @@ export async function requestHumanDecision(options: {
         confirmTitle: clip(prompt.title, 120),
         confirmMessage: clip(prompt.message, 1000),
         confirmText: clip(prompt.confirmText, 40),
-        cancelText: '拒绝',
+        cancelText: prompt.cancelText??'拒绝',
         // 仅 pure headless 使用 main 原生确认；画布操作仍须 renderer sender 绑定回复。
         ...(options.headless ? { headless: true } : {})
       } as never,

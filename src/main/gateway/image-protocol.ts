@@ -1,5 +1,5 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas'
-import { opaqueId } from './protocol-ids'
+import { assertMatchingId, opaqueId } from './protocol-ids'
 import type { ImageGifPreset, ImageOutputFormat } from '../../shared/image-capabilities'
 import { VIDU_DEFAULT_GIF_PRESET } from '../../shared/vidu-models'
 
@@ -46,6 +46,21 @@ export function receiptId(receipt: Fields): string | undefined {
   )
 }
 
+const IMAGE_RESULT_FIELDS = ['output', 'result', 'images', 'image_url', 'imageUrl', 'data', 'url'] as const
+
+/** A result may carry its own image ID; only an explicitly reported task ID is an
+ * ownership claim. Check every selectable result, not echoed inputs or metadata. */
+export function assertImageResultTaskIds(value: unknown, taskId: string, depth = 0): void {
+  if (depth > 6 || !value || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    for (const item of value) assertImageResultTaskIds(item, taskId, depth + 1)
+    return
+  }
+  const fields = object(value)
+  assertMatchingId(fields, taskId, ['task_id', 'taskId'])
+  for (const key of IMAGE_RESULT_FIELDS) assertImageResultTaskIds(fields[key], taskId, depth + 1)
+}
+
 /** Only documented output containers; never recurse into status_url, input, metadata or errors. */
 export function extractFirstImageValue(
   value: unknown,
@@ -61,7 +76,7 @@ export function extractFirstImageValue(
   if (isFailure(receiptState(fields))) return null
   const candidates = Array.isArray(value)
     ? value
-    : ['output', 'result', 'images', 'image_url', 'imageUrl', 'data', 'url'].map(
+    : IMAGE_RESULT_FIELDS.map(
         (key) => fields[key]
       )
   for (const child of candidates) {

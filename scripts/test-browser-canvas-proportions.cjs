@@ -35,7 +35,7 @@ const assert = require('node:assert/strict')
         await page.evaluate(async zoom => {
           (await import('/src/stores/editor.ts')).useEditorStore.getState().editor.setCamera({ z: zoom, x: 0, y: 0 }, { immediate: true })
         }, zoom)
-        for (const selector of ['.topbar-shortcut svg', '.palette-category-item svg', '.palette-utility svg']) {
+        for (const selector of ['.canvas-topbar [aria-label="导入画布"] svg', '.canvas-topbar [aria-label="导出画布"] svg', '.palette-category-item svg', '.palette-utility svg']) {
           const icon = await page.locator(selector).first().boundingBox()
           assert.equal(icon.width, 16, `${selector}: compact 16px icon at canvas zoom ${zoom}`)
           assert.equal(icon.height, 16)

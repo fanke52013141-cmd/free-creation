@@ -1,8 +1,17 @@
 import { isCurrentHumanWait } from '@shared/agent-flow/human-task-ownership'
 import { readCurrentReviewDecision } from '@shared/agent-flow/review'
+import type { WorkspaceTarget } from '@shared/agent-flow/stage-workspace'
+import { StageWorkspacePanel, type WorkspaceNavigation } from './StageWorkspacePanel'
+import { readStageMemory } from './stage-view-memory'
+import { stageWorkspaceApi } from './stage-workspace-client'
+import { useFlowRunReadout } from './use-flow-run-readout'
+import { StageSelectiveRefresh } from './StageSelectiveRefresh'
+import { StageRefreshHistorical } from './StageRefreshHistorical'
+import { selectiveRefreshApi, readRefreshLocator, type RefreshScope, type RefreshHumanWait } from './stage-selective-refresh-client'
+import { useStageRefreshDiscovery } from './use-stage-refresh-discovery'
 import { AgentStageHistory } from './AgentStageHistory'
 import { useResourceQueue } from '../engine/resource-queue'
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { AgentFlowAssetRef } from '@shared/agent-flow/node-contracts'
 import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
@@ -27,7 +36,8 @@ import { useGatewayStore } from '../stores/gateway'
 import { useMediaStore } from '../stores/media'
 import { toast } from '../stores/toast'
 import { getNodeType, mediaUrl } from '../nodes/registry'
-import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
+import {currentCanvasOutputs,outputReadScope} from '../engine/resultFreshness'
+import { type NodeValue } from '../nodes/nodeValues'
 import { runNodeManually } from '../engine/executor'
 import { ensureCanvasSaved } from './flow-asset-actions'
 import { deriveGraph } from './graph'
@@ -154,12 +164,12 @@ function findCoordinatorForNode(editor: Editor, nodeId: string): string | null {
       const cfg = JSON.parse(card.props.config || '{}') as {
         role?: string
         allowedNodeIds?: string[]
-        stages?: Array<{ nodeId?: string }>
+        stages?: Array<{ nodeId?: string }>; graph?: {nodes?:Array<{nodeId?:string}>}
       }
       if (cfg.role !== 'coordinator') continue
       if (
         cfg.allowedNodeIds?.includes(nodeId) ||
-        cfg.stages?.some((stage) => stage.nodeId === nodeId)
+        cfg.stages?.some((stage) => stage.nodeId === nodeId) || cfg.graph?.nodes?.some(stage => stage.nodeId === nodeId)
       ) {
         return card.id
       }
@@ -268,7 +278,7 @@ export function AgentStageStudio({
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type !== 'node-card') continue
         const card = s as NodeCardShape
-        if (['agent', 'human-task', 'ai-review'].includes(card.props.nodeType)) {
+        if (['agent', 'human-task', 'ai-review'].includes(card.props.nodeType) || findCoordinatorForNode(editor,card.id)) {
           try {
             if (
               card.props.nodeType === 'agent' &&
@@ -324,7 +334,7 @@ export function AgentStageStudio({
         seen.add(upstreamKey)
         const src = editor.getShape<NodeCardShape>(edge.from.nodeId as TLShapeId)
         if (!src || src.type !== 'node-card') continue
-        const projected = projectNodeOutputs(src)
+        const projected = currentCanvasOutputs(editor,src,outputReadScope(projectId))
         const val = projected[edge.from.portId]
         items.push({
           nodeId: upstreamKey,
@@ -335,7 +345,7 @@ export function AgentStageStudio({
       }
       return items
     },
-    [editor, shapeId, scopedDeclared, ownerId]
+    [editor, shapeId, scopedDeclared, ownerId, projectId]
   )
 
   const isHuman = shape?.props.nodeType === 'human-task'
@@ -355,7 +365,7 @@ export function AgentStageStudio({
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type !== 'node-card' || s.id === shapeId) continue
         const card = s as NodeCardShape
-        const projected = projectNodeOutputs(card)
+        const projected = currentCanvasOutputs(editor,card,outputReadScope(projectId))
         const first = Object.values(projected).find((v) => {
           if (!v) return false
           if (deliveryType === 'text') return v.kind === 'text' || v.kind === 'markdown'
@@ -366,7 +376,7 @@ export function AgentStageStudio({
       }
       return list
     },
-    [editor, shapeId, deliveryType, pending?.submissionId, managed]
+    [editor, shapeId, deliveryType, pending?.submissionId, managed, projectId]
   )
 
   const { load: collabLoad, reload: loadCollab, replaceView } = useAgentCollaboration(
@@ -517,12 +527,86 @@ export function AgentStageStudio({
   }, [collabView, collaborationScopeKey, projectId])
 
   const configuration = useFlowConfigLock(editor, projectId, shapeId, shape?.props.nodeType)
+  const projectedSelf = useValue<ReturnType<typeof currentCanvasOutputs>>(
+    'stage-studio-current-output',()=>shape ? currentCanvasOutputs(editor,shape,outputReadScope(projectId)) : {},
+    [editor,shape,projectId]
+  )
+  const coordinatorId = useValue('stage-workspace-coordinator', () => findCoordinatorForNode(editor,shapeId),[editor,shapeId])
+  const runRead = useFlowRunReadout(projectId,coordinatorId)
+  const coordinatorRun = runRead.refreshFailed ? undefined : runRead.overview
+  // A graph stage uses its frozen node ID. Never infer an identity from its business name.
+  const declaredStageKey=useValue('workspace-declared-stage-key',()=>{
+    if(!coordinatorId)return null
+    const owner=editor.getShape<NodeCardShape>(coordinatorId as TLShapeId)
+    try{
+      const cfg=JSON.parse(owner?.props.config||'null') as {
+        executionMode?:string; allowedNodeIds?:string[]; graph?:{nodes?:{nodeId:string}[]};
+        stages?:{stageKey:string;nodeId:string}[]
+      }|null
+      if(!cfg?.allowedNodeIds?.includes(shapeId))return null
+      if(cfg.executionMode==='fixed-order')return cfg.stages?.find(s=>s.nodeId===shapeId)?.stageKey??null
+      if(cfg.executionMode==='graph')return cfg.graph?.nodes?.find(s=>s.nodeId===shapeId)?.nodeId??null
+      return shapeId
+    }catch{return null}
+  },[editor,coordinatorId,shapeId])
+  const runId=coordinatorRun?.taskId
+  const hasCurrentChild=coordinatorRun?.children.some(c=>c.nodeId===shapeId)
+  const stageTarget=useMemo<WorkspaceTarget|null>(()=>{
+    if(!coordinatorId||!declaredStageKey||!runRead.loaded||runRead.refreshFailed)return null
+    return {projectId,coordinatorId,nodeId:shapeId,stageKey:declaredStageKey,identity:runId && hasCurrentChild?
+      {kind:'run',runId}:{kind:'preparation',preparationId:runId?'before:'+runId:'before-first-run'}}
+  },[projectId,coordinatorId,shapeId,declaredStageKey,runRead.loaded,runRead.refreshFailed,runId,hasCurrentChild])
+  const wsApi=stageWorkspaceApi(), wsKey=JSON.stringify([stageTarget,workbench?.scope.taskId,workbench?.scope.definitionRevision,delivery.refs.map(ref=>ref.versionId)])
+  const [workspaceEnabled,setWorkspaceEnabled]=useState('')
+  const [workspaceWanted,setWorkspaceWanted]=useState(false)
+  const workspaceNav=useRef<WorkspaceNavigation|null>(null)
+  const stageMemory=readStageMemory(editor,wsKey)
+  useEffect(()=>{
+    let current=true
+    if(wsApi && stageTarget){
+      // Host-enforced project feature gate. Reading never creates a branch or an AI task.
+      void wsApi.flowStageFeature({projectId}).then(v=>{if(current)setWorkspaceEnabled(v.ok && v.data.enabled?wsKey:'')}).catch(()=>{})
+    }
+    return ()=>{current=false}
+  },[wsApi,wsKey,stageTarget,projectId])
+  const inWorkspace=workspaceWanted && Boolean(stageTarget&&wsApi&&workspaceEnabled===wsKey)
+  // A completed child can be stale after D4. Only the host's exact D5 discovery
+  // authorizes displaying/selecting a stale binding; old reworkHistory is not a D5 scope.
+  const refreshPorts = selectiveRefreshApi()
+  const observedRun = runRead.overview
+  const refreshEnabled = Boolean(workspaceEnabled)
+  const observedRunId = observedRun?.taskId
+  const observedProjectId = observedRun?.projectId
+  const observedCoordinatorId = observedRun?.nodeId
+  const refreshScope = useMemo<RefreshScope | null>(() =>
+    refreshPorts && refreshEnabled && coordinatorId && observedRunId &&
+      observedProjectId === projectId && observedCoordinatorId === coordinatorId
+      ? { projectId, coordinatorId, runId: observedRunId } : null,
+    [refreshPorts,refreshEnabled,coordinatorId,observedRunId,observedProjectId,observedCoordinatorId,projectId])
+  const refreshDiscovery = useStageRefreshDiscovery(refreshScope,refreshPorts,observedRun?.revision)
+  const refreshStale = refreshDiscovery.value?.selectiveRefreshNodeIds ?? []
+  const historicalIds = refreshDiscovery.value?.staleStageBindings.map((b)=>b.nodeId) ?? []
+  const hasRefreshLocator = (() => {
+    if(!refreshScope)return false
+    try{return readRefreshLocator(refreshScope)!==null}catch{return false}
+  })()
+  const showRefresh = Boolean(refreshScope && (refreshStale.length||refreshDiscovery.value?.receipt||
+    observedRun?.code==='FLOW_STAGE_REFRESH_REQUIRED'||hasRefreshLocator))
+  const staleStage = historicalIds.includes(shapeId)
+  const refreshReadUnknown = Boolean(refreshScope&&!refreshDiscovery.ready&&
+    (observedRun?.code==='FLOW_STAGE_REFRESH_REQUIRED'||staleStage||observedRun?.staleNodeIds?.includes(shapeId)))
+  const staleOrUnverified = staleStage||refreshReadUnknown
+  const staleBinding = refreshDiscovery.ready
+    ?refreshDiscovery.value?.staleStageBindings.find(b=>b.nodeId===shapeId):undefined
+  const leaveWorkspace=async(next:()=>void):Promise<void>=>{
+    if(workspaceNav.current && !await workspaceNav.current.flush())return
+    next()
+  }
   if (!shape) return null
 
   const mode = detectStageMode(shape)
   const meta = modeMeta(mode)
   const archived = readArchivedDeliveries(shape)
-  const projectedSelf = projectNodeOutputs(shape)
   const firstSelfOutput = Object.values(projectedSelf).find((v) => v !== undefined)
 
   const reviewDecision = mode === 'review' ? readCurrentReviewDecision(shape) : null
@@ -834,7 +918,7 @@ export function AgentStageStudio({
 
   // ── 通用单步运行（AI 执行 / 审核） ──
   const runThisStage = async (): Promise<void> => {
-    if (busy || (mode === 'review' && !reviewHasMaterial) || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)) ||
+    if (staleOrUnverified || busy || (mode === 'review' && !reviewHasMaterial) || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)) ||
         (mode === 'ai' && shape.props.nodeType === 'agent' && configFrozen)) return
     const owner = previewOwner.current
     const newRun = !decisionPending
@@ -867,7 +951,7 @@ export function AgentStageStudio({
 
   // ── 上游撤销 / 从此步重做（先弹影响清单 → 当前态清空受影响下游 → 旧产物软归档历史） ──
   const handleUpstreamRework = async (): Promise<void> => {
-    if (busy || stageStatus.phase === 'external-unknown') return
+    if (refreshStale.length || refreshReadUnknown || busy || stageStatus.phase === 'external-unknown') return
     const owner = previewOwner.current
     const graph = deriveGraph(editor)
     const downstreamIds = collectDownstreamNodeIds(
@@ -1012,6 +1096,34 @@ export function AgentStageStudio({
     useNodePanelStore.getState().open('stage-studio', id, 'collaboration')
   }
 
+  const refreshNames: Record<string,string> = Object.fromEntries(stageList.map(item=>[item.id,item.props.title||item.id]))
+  for(const item of observedRun?.graph?.nodes??[])refreshNames[item.nodeId]=item.title||refreshNames[item.nodeId]||item.nodeId
+  const waitingRefresh = refreshDiscovery.ready&&refreshDiscovery.value?.receipt?.state==='waiting'
+    ?refreshDiscovery.value.receipt.humanWait:undefined
+  const submittedRefreshHuman = refreshScope&&waitingRefresh?.nodeId===shapeId&&pending?.binding&&
+    pending.binding.runId===refreshScope.runId&&waitingRefresh.taskId===pending.binding.taskId&&
+    waitingRefresh.waitRevision===pending.binding.waitRevision
+    ?{nodeId:shapeId,taskId:pending.binding.taskId,waitRevision:pending.binding.waitRevision}:undefined
+  const beforeRefreshHumanResume = async(wait:RefreshHumanWait):Promise<boolean>=>{
+    const owner=previewOwner.current
+    const matches=():boolean=>{
+      const latest=editor.getShape<NodeCardShape>(shapeId)
+      if(!owner||previewOwner.current!==owner||!refreshScope||wait.nodeId!==shapeId||
+        !latest||latest.props.nodeType!=='human-task')return false
+      const instance=parseHumanInstance(latest)
+      const submission=instance?pendingHumanDelivery(latest.meta,instance.revision):null
+      return submission?.binding?.runId===refreshScope.runId&&submission.binding.taskId===wait.taskId&&
+        submission.binding.waitRevision===wait.waitRevision
+    }
+    if(!matches())return false
+    await ensureCanvasSaved(projectId)
+    return matches()
+  }
+  const historicalOutput = staleStage?<StageRefreshHistorical
+    key={JSON.stringify([projectId,shapeId,staleBinding])} projectId={projectId} binding={staleBinding}
+    names={refreshNames} renderValue={value=><MultimodalValueView value={value} compact/>}/>
+    :refreshReadUnknown?<p role="alert" className="ass-context-notice">更新范围尚未核实，暂不将旧结果展示为正式交付。</p>:undefined
+
   const outputTypeBadge =
     mode === 'human' && humanCfg
       ? humanCfg.outputType.toUpperCase()
@@ -1031,12 +1143,12 @@ export function AgentStageStudio({
       className="ass-overlay"
       bodyClassName="modal-shell-body--flush ass-shell-body"
       hideHeader
-      onClose={onClose}
+      onClose={()=>void leaveWorkspace(onClose)}
     >
       {/* 44px 极简顶栏 */}
       <header className="ass-topbar">
         <div className="ass-topbar-left">
-          <button type="button" className="ass-ghost-btn" onClick={onClose}>
+          <button type="button" className="ass-ghost-btn" onClick={()=>void leaveWorkspace(onClose)}>
             <Icon name="fullscreen-exit" size={13} />
             <span>返回画布</span>
           </button>
@@ -1045,7 +1157,7 @@ export function AgentStageStudio({
 
           <h1 className="ass-stage-title" title={shape.props.title || '环节工作台'}>{shape.props.title || '环节工作台'}</h1>
           <span className={`ass-mode-chip ${meta.tone}`}>{meta.label}</span>
-          <StageStatus status={stageStatus} className="ass-task-status" />
+          <StageStatus status={staleOrUnverified ? {phase:'stale', label: staleStage ? '待更新' : '更新范围待核对'} : stageStatus} className="ass-task-status" />
         </div>
 
         {/* 居中紧凑阶段切换 */}
@@ -1058,15 +1170,19 @@ export function AgentStageStudio({
                 aria-current={item.id === shape.id ? 'step' : undefined}
                 title={item.props.title || '环节'}
                 className={`ass-switch-pill${item.id === shape.id ? ' is-current' : ''}`}
-                onClick={() => switchStage(item.id)}
+                onClick={() => void leaveWorkspace(()=>switchStage(item.id))}
               >
                 <span>{item.props.title || '环节'}</span>
+                {workspaceEnabled===wsKey && (coordinatorRun?.staleNodeIds?.includes(item.id) || historicalIds.includes(item.id)) && <small>待更新</small>}
+                {workspaceEnabled===wsKey && coordinatorRun?.children.some(c=>c.nodeId===item.id&&c.state==='waiting'&&c.waitKind==='human') && <small>待决定</small>}
               </button>
             ))}
           </nav>
         )}
 
         <div className="ass-topbar-right">
+          {stageTarget && workspaceEnabled===wsKey && <button className="ass-ghost-btn" type="button" aria-pressed={inWorkspace}
+            onClick={()=>void leaveWorkspace(()=>setWorkspaceWanted(!workspaceWanted))}>{inWorkspace?'返回正式工作台':'打开环节试稿'}</button>}
           {archived.length > 0 && (
             <button
               type="button"
@@ -1082,7 +1198,7 @@ export function AgentStageStudio({
             type="button"
             className="ass-ghost-btn"
             disabled={configFrozen}
-            onClick={() => { if (!configFrozen) useNodePanelStore.getState().open('contract', shape.id, 'settings') }}
+            onClick={() => { if (!configFrozen) void leaveWorkspace(()=>useNodePanelStore.getState().open('contract', shape.id, 'settings')) }}
             title={configFrozen ? '本轮配置不可修改' : '高级设置'}
             aria-label="高级设置"
           >
@@ -1091,8 +1207,8 @@ export function AgentStageStudio({
           <button
             type="button"
             className="ass-ghost-btn"
-            disabled={busy || stageStatus.phase === 'external-unknown'}
-            title={stageStatus.phase === 'external-unknown' ? '请先核对外部结果，不要重复运行。' : undefined}
+            disabled={inWorkspace || busy || historicalIds.length > 0 || refreshReadUnknown || stageStatus.phase === 'external-unknown'}
+            title={stageStatus.phase === 'external-unknown' ? '请先核对外部结果，不要重复运行。' : historicalIds.length ? '存在待更新环节，请使用选择性更新；旧重做会归档受影响结果。' : '旧式重做将归档受影响结果，需另行确认。'}
             onClick={() => void handleUpstreamRework()}
           >
             <Icon name="reset" size={12} />
@@ -1100,6 +1216,17 @@ export function AgentStageStudio({
           </button>
         </div>
       </header>
+
+      {showRefresh&&refreshScope&&refreshPorts&&<StageSelectiveRefresh key={JSON.stringify(refreshScope)}
+        scope={refreshScope} api={refreshPorts} names={refreshNames} staleNodeIds={refreshStale}
+        disabled={busy||!refreshDiscovery.ready} resumeAvailable={!!refreshDiscovery.value?.resumeAvailable}
+        onReadRun={()=>{refreshDiscovery.reload();window.dispatchEvent(new Event('canvas-agent-task-updated'));refreshCurrentTask()}}
+        onOpenHumanGate={id=>void leaveWorkspace(()=>switchStage(id))}
+        submittedHumanWait={submittedRefreshHuman} beforeResumeHuman={beforeRefreshHumanResume}/>}
+      {refreshDiscovery.failed&&refreshReadUnknown&&<p className="ass-config-notice" role="alert">
+        {refreshDiscovery.message||'更新范围暂不可核对。'}
+        <button type="button" className="ass-chip-btn" onClick={refreshDiscovery.reload}>重新读取更新范围</button>
+      </p>}
 
       {configFrozen && (mode !== 'human' || !draftOnly) && (
         <p className="ass-config-notice" data-agent-config-frozen role="status">
@@ -1112,11 +1239,46 @@ export function AgentStageStudio({
       {showHistory && archived.length > 0 && (
         <AgentStageHistory items={archived} nodeType={shape.props.nodeType}
           draftType={!pending && !busy ? deliveryType : undefined}
-          onUse={(value) => void restoreArchivedDraft(value)} />
+          onUse={(value) => void restoreArchivedDraft(value)} onForkText={inWorkspace ? text=>void workspaceNav.current?.fromHistory(text) : undefined} />
       )}
 
       {/* 两栏主体：左 320px（上输入 / 下输出） + 右 ~72% 主工作台 */}
-      <div className="ass-body">
+      {inWorkspace && stageTarget && wsApi ? <StageWorkspacePanel key={wsKey} api={wsApi} target={stageTarget} memory={stageMemory} controlRef={workspaceNav}
+        stageNames={(()=>{
+          // Graph keys are node IDs; fixed-order stage keys are not necessarily node IDs.
+          const names:Record<string,string>=Object.fromEntries(stageList.map(n=>[n.id,n.props.title||n.id]))
+          for(const node of coordinatorRun?.graph?.nodes??[])names[node.nodeId]=node.title||names[node.nodeId]||node.nodeId
+          if(coordinatorId && coordinatorRun?.executionMode==='fixed-order'){
+            const owner=editor.getShape<NodeCardShape>(coordinatorId as TLShapeId)
+            try{
+              const stages=(JSON.parse(owner?.props.config||'{}') as {stages?:{stageKey:string;nodeId:string}[]}).stages??[]
+              for(const stage of stages)if(names[stage.nodeId])names[stage.stageKey]=names[stage.nodeId]
+            }catch{ /* unknown labels remain their real host keys */ }
+          }
+          return names
+        })()}
+        onReadFormal={refreshCurrentTask}
+        onContinueOriginal={!staleOrUnverified&&decisionPending&&!busy?()=>void runThisStage():undefined}
+        adoptionBase={(()=>{
+          if(staleOrUnverified||!scopedDiscussion||!collabView)return
+          const waiting=collabView.task.state==='waiting' && gate?.purpose==='adoption' && gate.allowed.includes('edit') && !decisionPending
+          const refs=waiting?gate.proposalRefs:delivery.state==='confirmed'?delivery.refs:[]
+          if(refs.length!==1)return
+          const loaded=currentPreviews[previewKey(refs[0])]
+          if(loaded?.status!=='ready'||(loaded.value.kind!=='text'&&loaded.value.kind!=='json'))return
+          return {versionId:refs[0].versionId}
+        })()}
+        fixed={<ScopedInputProjection view={collabView} scopedDeclared/>}
+        formalHeading={staleOrUnverified?'历史交付':undefined}
+        formal={historicalOutput||<DeliveryVersions delivery={delivery} preview={ref=>{
+          const item=currentPreviews[previewKey(ref)]
+          return item?.status==='ready'?<MultimodalValueView value={item.value} compact/>:<p>正式版本正文尚未读取。</p>
+        }}/>}
+        formalText={(()=>{if(staleOrUnverified||delivery.state!=='confirmed'||delivery.refs.length!==1)return
+          const item=currentPreviews[previewKey(delivery.refs[0])]
+          if(item?.status!=='ready')return
+          return item.value.kind==='text'||item.value.kind==='markdown'?item.value.text:item.value.kind==='json'?JSON.stringify(item.value.data,null,2):undefined})()}
+      /> : <div className="ass-body">
         {/* 左栏：契约 I/O 栏 */}
         <aside className="ass-io-rail" data-input-room={inputFixed && !pending && delivery.state === 'none' && !firstSelfOutput ? 'expanded' : undefined}>
           {/* 左上：输入 */}
@@ -1172,11 +1334,11 @@ export function AgentStageStudio({
           </StageSection>
 
           {/* 左下：正式交付，不把对话、草稿或采用决定当成交付。 */}
-          <StageSection kind="delivery" title="正式交付" className="ass-io-half ass-io-outputs">
+          <StageSection kind="delivery" title={staleOrUnverified?"历史交付":"正式交付"} className="ass-io-half ass-io-outputs">
             <div className="ass-io-head">
               <span className="ass-io-title">
                 <span className="ass-head-dot is-amber" />
-                正式交付 · {outputTypeBadge}
+                {staleOrUnverified?'历史交付':'正式交付'} · {outputTypeBadge}
               </span>
             </div>
 
@@ -1184,7 +1346,7 @@ export function AgentStageStudio({
               {stageStatus.phase === 'external-unknown' && <p className="ass-context-notice" role="alert">
                 先核对外部结果，不要重复运行。重新读取任务只检查状态，不会重发请求。
               </p>}
-              {mode === 'human' && humanCfg ? (
+              {historicalOutput||(mode === 'human' && humanCfg ? (
                 <div className="agent-delivery-versions" data-agent-delivery-state={
                   humanInst?.status === 'completed' && firstSelfOutput ? 'local-result' : pending ? 'pending' : 'none'
                 }>
@@ -1232,12 +1394,12 @@ export function AgentStageStudio({
                 </div>
               ) : (
                 <div className="ass-empty-slot">待执行产出</div>
-              )}
+              ))}
             </div>
 
             {/* 左下角固定主操作 */}
             <div className="ass-io-footer">
-              {mode === 'collab' && !recheckAtInput && (decisionPending || needsRecheck || !collabView || collabReady) && (
+              {mode === 'collab' && !staleOrUnverified && !recheckAtInput && (decisionPending || needsRecheck || !collabView || collabReady) && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1261,13 +1423,13 @@ export function AgentStageStudio({
                     : collabLoad.state === 'empty' ? '启动本步对话' : '正在读取协作状态…'}
                 </button>
               )}
-              {mode === 'collab' && gate && collabReady && (
+              {mode === 'collab' && !staleOrUnverified && gate && collabReady && (
                 <div className="ass-artifact-actions">
                   {!chooseReply && gate.allowed.includes('respond') && <button type="button" className="ass-chip-btn" disabled={!chatInput.trim()} onClick={() => void runCollabAction('submit', false, 'respond')}>回复（不采用）</button>}
                   {gate.allowed.includes('reject') && <button type="button" className="ass-chip-btn" onClick={() => void runCollabAction('submit', false, 'reject')}>拒绝本轮交付</button>}
                 </div>
               )}
-              {mode === 'ai' && !recheckAtInput && (
+              {mode === 'ai' && !staleOrUnverified && !recheckAtInput && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1279,7 +1441,7 @@ export function AgentStageStudio({
                   {needsRecheck ? '重新读取任务' : busy || configFrozen ? '任务进行中…' : '运行本步'}
                 </button>
               )}
-              {mode === 'review' && (
+              {mode === 'review' && !staleOrUnverified && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1383,7 +1545,7 @@ export function AgentStageStudio({
                 <button type="button" className="ass-primary-cta is-cyan"
                   data-agent-primary="submit-human" disabled={busy || Boolean(pending)}
                   onClick={() => void submitHumanDelivery()}>
-                  {pending ? '已提交 · 返回画布运行后应用' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
+                  {pending ? (submittedRefreshHuman ? '已提交 · 在选择性更新中继续本次任务' : '已提交 · 返回画布运行后应用') : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
                 </button>
               </div>}
             </StageSection>
@@ -1637,7 +1799,7 @@ export function AgentStageStudio({
                       {preview?.status === 'ready' ? <MultimodalValueView value={preview.value} /> : <p>候选尚未读到。</p>}
                     </div>
                   </div>
-                }) : <div className="ass-empty-slot">{delivery.state === 'confirmed' ? '请在正式交付区查看已确认版本。' : 'AI 没有待人工采用的候选。'}</div>}
+                }) : <div className="ass-empty-slot">{staleOrUnverified ? '请核对历史交付与选择性更新。' : delivery.state === 'confirmed' ? '请在正式交付区查看已确认版本。' : 'AI 没有待人工采用的候选。'}</div>}
               </StageSection>
             </div>
           )}
@@ -1686,7 +1848,7 @@ export function AgentStageStudio({
             </div>
           )}
         </section>
-      </div>
+      </div>}
     </ModalShell>
   )
 }

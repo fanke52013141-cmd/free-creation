@@ -8,6 +8,9 @@ import { migrateDatabase } from '../src/main/store/db-migrations'
 import { getCompositeVersion, publishCompositeVersion } from '../src/main/store/composite.repo'
 import {
   createCompositeRun,
+  claimCompositeResume,
+  waitCompositeRun,
+  getCompositeStepOutputs,
   finishCompositeRun,
   getCompositeRun,
   listCompositeRuns,
@@ -15,7 +18,7 @@ import {
   recordCompositeStepOutput,
   readCompositeReceipt
 } from '../src/main/store/composite-run.repo'
-import { waitCompositeHeadlessOp } from '../src/main/agent-access/composite-run-ops'
+import { waitCompositeHeadlessOp, executeCompositeRunResumeOp } from '../src/main/agent-access/composite-run-ops'
 import type { CompositeManifest } from '@shared/composite/manifest'
 import { projectCompositeOutputs } from '@shared/composite/outputs'
 import { PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
@@ -26,7 +29,15 @@ import { runNodeManually } from '@renderer/engine/executor'
 import { getNodeType } from '@renderer/nodes/registry'
 import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
-import { createEdge } from '@renderer/canvas/graph'
+import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
+import { FlowAssetStore } from '../src/main/agent-flow/asset-store'
+import { FlowAgentDesktopHost } from '../src/main/agent-flow/desktop-host'
+import { FlowCoordinatorHost } from '../src/main/agent-flow/coordinator-host'
+import { FlowGraphSchema } from '@shared/agent-flow/flow-graph'
+import { deriveFlowPhaseStateMachine } from '@shared/agent-flow/flow-graph-compiler'
+import { getOpenCompositeRunWait, openCompositeRunWait, satisfyCompositeRunWait } from '../src/main/store/composite-run-wait.repo'
+import type { ProjectFile } from '@shared/types'
+import { createEdge, deriveGraph } from '@renderer/canvas/graph'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import {
   approveAllConfirms,
@@ -606,6 +617,171 @@ it('an admitted Agent command owns the composite ledger row, not its coordinator
   expect(listCompositeRuns('work')).toEqual([
     expect.objectContaining({ instanceNodeId: 'controlled', parentRunId: runId, status: 'completed' })
   ])
+})
+
+// F15: a real coordinator owns a real child composite runner. Only the isolated
+// Electron transport, workspace editor fixture and text gateway are substituted.
+it('F15 parent Agent Flow resumes its waiting composite once, denies standalone and stale revisions, and never reruns completed work', async () => {
+  const f = fixture()
+  const manifest: CompositeManifest = {
+    ...branchFlow('f15-child', ['answer']),
+    inputs: [],
+    outputs: [exposed('answer'), exposed('human')],
+    graph: {
+      nodes: [
+        { ...meta('seed'), nodeType: 'text', contractVersion: 3, text: 'f15-seed',
+          ports: [simplePort('out-text', 'out')] },
+        { ...branchFlow('f15-child', ['answer']).graph.nodes[0] },
+        { ...meta('human'), nodeType: 'human-task', contractVersion: 1,
+          config: JSON.stringify({ schemaVersion: 1, outputType: 'text' }),
+          ports: [{ ...simplePort('in-text', 'in'), cardinality: 'many' }, simplePort('out-text', 'out')] }
+      ],
+      edges: [{ from: loc('seed', 'out-text'), to: loc('answer', 'in-text') },
+        { from: loc('answer', 'out-text'), to: loc('human', 'in-text') }]
+    },
+    dependencies: [
+      { kind: 'node', id: 'text', contractVersion: 3 },
+      { kind: 'node', id: 'ai-process', contractVersion: 1 },
+      { kind: 'node', id: 'human-task', contractVersion: 1 }
+    ],
+    executionPolicy: { requiresManualGate: true, waitForInput: true, maxConcurrency: 1 }
+  }
+  const version = await publish(manifest)
+  const graph = FlowGraphSchema.parse({
+    schemaVersion: 1, graphId: 'f15-root', name: 'parent wait', goal: 'use fixed child',
+    nodes: [{
+      nodeId: 'controlled', title: 'child', kind: 'capability',
+      capabilityRef: { kind: 'composite', id: version.capabilityId, version: version.version },
+      participation: 'collaborative', goal: 'process once then wait', completion: 'both outputs'
+    }],
+    edges: [], entry: 'controlled', exits: ['controlled']
+  })
+  const editor = buildFlowEditor([
+    { id: 'controlled', nodeType: 'composite', title: 'controlled',
+      config: { ref: ref(version) }, meta: { compositeManifest: manifest } },
+    { id: 'controller', nodeType: 'agent', text: 'run child', config: {
+      schemaVersion: 1, role: 'coordinator', interactionMode: 'autonomous',
+      modelDefinitionId: 'fixture', skills: [], tools: [{ id: 'agent.dispatch', version: '1' }],
+      allowedNodeIds: ['controlled'], maxSteps: 12, executionMode: 'graph', graph,
+      relations: [{ relationId: 'state', kind: 'observes', sourceNodeId: 'controller', targetNodeId: 'state' }]
+    } },
+    { id: 'state', nodeType: 'state-machine', config: {
+      schemaVersion: 1, initialState: 'idle', ...deriveFlowPhaseStateMachine(), relations: []
+    } }
+  ], [])
+  const projectId = 'work'
+  fx.db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run(projectId,'f15')
+  let saveVersion = 0
+  const open = (id: string): ProjectFile | null => id !== projectId ? null : ({
+    version: 1, meta: { id: projectId, name: 'f15', createdAt: 0, updatedAt: 0, graphVersion: saveVersion },
+    ...deriveGraph(editor.editor),
+    tldrawSnapshot: { store: Object.fromEntries(editor.shapes) }
+  })
+  // The actual wait/claim/settlement repositories, with the same IPC envelope.
+  cleanup.push(installWindowApi({
+    ...window.api,
+    composite: {
+      ...window.api.composite,
+      runStart: async (p: Parameters<typeof createCompositeRun>[0] & { resume?: boolean }) =>
+        envelope(p.resume ? claimCompositeResume(p) : createCompositeRun(p)),
+      runGet: async (p: Parameters<typeof readCompositeReceipt>[0]) => envelope(readCompositeReceipt(p)),
+      runWait: async (p: Parameters<typeof waitCompositeRun>[0] & { nodeType: string }) =>
+        envelope(fx.db.transaction(() => {
+          if (p.nodeType !== 'human-task' || !waitCompositeRun(p)) return false
+          openCompositeRunWait({ requestId: p.runId + ':' + p.stepKey, runId: p.runId,
+            stepKey: p.stepKey, kind: 'human', fields: [{ fieldId: 'result', label: 'result',
+              type: 'text', required: true, cardinality: 'one', target: loc(p.stepKey, 'out-text') }] })
+          return true
+        }).immediate())
+    }
+  }))
+  const ledger = new FlowCommandLedger(fx.db, open)
+  const deliveries: Array<{ commandId: string; taskId: string; runId: string }> = []
+  const noModel = async () => { throw new Error('declarative coordinator must not call a model') }
+  const host = new FlowAgentDesktopHost(fx.db, open, {
+    ledger, isActive: () => true,
+    deliver: async (grant) => {
+      deliveries.push({ commandId: grant.command.commandId, taskId: grant.command.taskId, runId: grant.runId })
+      const outcome = await runNodeManually(editor.editor, projectId, stubProviders(), 'controlled' as never, {
+        grant, beforeExecutor: async () => ledger.check({
+          projectId, commandId: grant.command.commandId, leaseId: grant.leaseId
+        })
+      })
+      saveVersion++
+      expect(['done','skipped']).toContain(outcome.status)
+      ledger.commit({ projectId, commandId: grant.command.commandId })
+    }
+  }, noModel)
+  const coordinator = new FlowCoordinatorHost(fx.db, open, () => true, host, noModel, async () => {
+    throw new Error('no specialist publication expected')
+  })
+  host.setCoordinator(coordinator)
+  const request = { projectId, nodeId: 'controller', requestId: 'f15-root-task',
+    traceId: 'f15-trace', spanId: 'f15-span', action: 'start' as const }
+  const started = await host.run(request)
+  expect(started.task.state).toBe('waiting')
+  expect(deliveries).toHaveLength(1)
+  const [child] = listCompositeRuns(projectId)
+  expect(f.started).toHaveLength(1)
+  expect(child).toMatchObject({ parentRunId: deliveries[0].runId, capabilityId: version.capabilityId,
+    capabilityVersion: version.version, contentHash: version.contentHash, status: 'waiting-input' })
+  const wait = getOpenCompositeRunWait(child.id)!
+  expect(wait).toMatchObject({ stepKey: 'human', state: 'open' })
+  const parentWaiting = coordinator.store.byTask(projectId, started.task.taskId)!
+  expect(parentWaiting.children).toEqual([expect.objectContaining({
+    state: 'waiting', taskId: deliveries[0].taskId, nodeId: 'controlled',
+    compositeWait: { runId: child.id, stepKey: wait.stepKey }
+  })])
+  const before = getCompositeRun(child.id)!
+  const outputs = getCompositeStepOutputs(child.id)
+  expect(outputs.answer).toBeDefined()
+  expect(outputs.human).toBeUndefined()
+  const standalone = { activeProjectId: () => projectId, desktop: { probeWorkbench: async () => true,
+    run: vi.fn(async () => ({ graphVersion: 1 })), ask: vi.fn() } }
+  await expect(executeCompositeRunResumeOp(standalone, { runId: child.id }))
+    .rejects.toMatchObject({ code: 'PARENT_RESUME_REQUIRED' })
+  expect(standalone.desktop.run).not.toHaveBeenCalled()
+  const submitted = { requestId: wait.requestId, revision: wait.revision,
+    value: publicValue('synthetic-human-fixture'), submittedBy: 'gui' as const }
+  expect(satisfyCompositeRunWait({ ...submitted, revision: wait.revision + 1 }))
+    .toMatchObject({ ok: false, reason: 'WAIT_REVISION_CONFLICT' })
+  expect(getCompositeRun(child.id)).toEqual(before)
+  const resume = { ...request, action: 'continue' as const, requestId: 'f15-resume',
+    eventId: 'f15-resume', expectedTaskId: started.task.taskId,
+    expectedWaitRevision: started.task.waitRevision, humanConfirmed: 'gui' as const }
+  await expect(host.run({ ...resume, expectedWaitRevision: resume.expectedWaitRevision + 1 }))
+    .rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+  expect(coordinator.store.byTask(projectId, started.task.taskId)).toEqual(parentWaiting)
+  expect(deliveries).toHaveLength(1)
+  expect(f.started).toHaveLength(1)
+  expect(satisfyCompositeRunWait(submitted)).toMatchObject({ ok: true })
+  await expect(executeCompositeRunResumeOp(standalone, { runId: child.id }))
+    .rejects.toMatchObject({ code: 'PARENT_RESUME_REQUIRED' })
+  expect(standalone.desktop.run).not.toHaveBeenCalled()
+  // A deterministic human submission in a temporary QA database, not a real approval.
+  const done = await host.run(resume)
+  expect(done.task.state).toBe('completed')
+  expect(done.task.taskId).toBe(started.task.taskId)
+  expect(deliveries).toHaveLength(2)
+  expect(deliveries[1].taskId).toBe(deliveries[0].taskId)
+  expect(f.started).toHaveLength(1)
+  expect(listCompositeRuns(projectId)).toHaveLength(1)
+  const settled = getCompositeRun(child.id)!
+  expect(settled.run).toMatchObject({ status: 'completed', contentHash: version.contentHash })
+  expect(settled.steps).toEqual(expect.arrayContaining([
+    expect.objectContaining({ stepKey: 'answer', status: 'completed' }),
+    expect.objectContaining({ stepKey: 'human', status: 'completed' })
+  ]))
+  expect(getCompositeStepOutputs(child.id).answer).toEqual(outputs.answer)
+  const receipt = ledger.lookup({ projectId, commandId: deliveries[1].commandId })
+  expect(receipt.state).toBe('committed')
+  expect(receipt.outputRefs).toHaveLength(2)
+  const stored = new FlowAssetStore(fx.db, open).resolveInputs(projectId, receipt.outputRefs)
+  expect(stored.map(({ value }) => value)).toEqual([publicValue('f15-seed'), submitted.value])
+  expect(await host.run(resume)).toMatchObject({ ...done, historicalReplay: true })
+  expect(deliveries).toHaveLength(2)
+  expect(f.started).toHaveLength(1)
+  expect(ledger.lookup({ projectId, commandId: deliveries[1].commandId })).toEqual(receipt)
 })
 
 it('same node ID belongs to its own project and cancellation only addresses that task', async () => {

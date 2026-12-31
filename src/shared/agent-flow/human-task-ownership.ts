@@ -29,6 +29,8 @@ export function isCurrentHumanWait(
     taskId: string
     state: string
     paused?: boolean
+    /** Main-only projection of the current exact C4 refresh wait; never a run permission. */
+    selectiveRefreshHumanWait?: {nodeId:string;taskId:string;waitRevision:number;inputPlanHash:string}
     children: ReadonlyArray<{ nodeId: string; taskId: string; state: string; waitKind?: string }>
   } | null,
   nodeId: string,
@@ -37,10 +39,14 @@ export function isCurrentHumanWait(
   if (
     !run ||
     run.taskId !== binding.runId ||
-    run.paused ||
     !['running', 'waiting'].includes(run.state)
   )
     return false
+  if(run.paused){
+    const w=run.selectiveRefreshHumanWait
+    if(run.state!=='waiting'||!w||w.nodeId!==nodeId||w.taskId!==binding.taskId||
+      w.waitRevision!==binding.waitRevision||w.inputPlanHash!==binding.inputPlanHash)return false
+  }
   const child = run.children.findLast((item) => item.nodeId === nodeId)
   return (
     child?.taskId === binding.taskId &&

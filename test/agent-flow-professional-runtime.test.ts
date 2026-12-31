@@ -144,8 +144,21 @@ describe('professional stage: real SQLite, renderer, SDK over local HTTP', () =>
   it('a completed tool cannot publish or release a missing required output', async () => {
     const f = await fixture(graphWithSkill({ requireJSON: true }))
     await expect(f.submit()).rejects.toMatchObject({ code: 'PROFESSIONAL_OUTPUT_COUNT' })
-    expect(f.targets()).toContain(shapeId(internal))
+    // The private tool did its work; its valid prefix is not a formal stage delivery.
+    const writers = f.observed.filter(
+      (event) => event.grant.command.targetNodeId === shapeId(internal)
+    )
+    expect(writers).toHaveLength(1)
+    expect(writers[0].receipt).toMatchObject({
+      state: 'committed',
+      outputRefs: [expect.anything()]
+    })
+    const child = f.current().children.find((item) => item.nodeId === shapeId(agent))
+    expect(child).toBeDefined()
+    expect(child?.professionalDelivery).toBeUndefined()
+    expect(f.current().state).not.toBe('completed')
     expect(f.targets()).not.toContain(shapeId(sink))
+    expect(f.assets.list(projectId, shapeId(sink), 'out-text')).toHaveLength(0)
     expect(f.card(shapeId(agent)).meta.nodeResult ?? null).toBeNull()
   })
 

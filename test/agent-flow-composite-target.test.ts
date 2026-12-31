@@ -3,10 +3,14 @@ import type { CoordinationRun } from '../src/main/agent-flow/coordination-store'
 import { compileHostedGraphStage } from '../src/main/agent-flow/host-scoped-flow-stage'
 import { hostedCommandInputs } from '../src/main/agent-flow/host-effective-input-plan'
 import { scopedCommandInputs } from '../src/main/agent-flow/command-input-plan'
-import { planCompositeInputBindings } from '../src/shared/composite/runtime'
+import { collectCompositeOutputs, planCompositeInputBindings } from '../src/shared/composite/runtime'
+import { createLedgerToolPort } from '../src/main/agent-flow/ledger-tool'
+import { textExecutor } from '../src/shared/engine/executors/text'
+import type { NodeExecutionContext } from '../src/shared/engine/executor-types'
+import type { NodeValue } from '../src/shared/engine/values'
 import { commandInputMap } from '../src/shared/agent-flow/command-inputs'
 import { createHash } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
@@ -238,14 +242,137 @@ describe('BL-10 / NF-13.4 scoped input to published composite', () => {
     expect(f.plan).toThrow('FLOW_CONTRACT_MISMATCH')
   })
 
-  it('requires a grant for a mandatory public port; an immutable published default needs no grant', () => {
+  // Exercise the same immutable published version through scoped admission and the
+  // real main command transport. The renderer boundary here is an isolated fixture
+  // using the actual deterministic text executor and public output mapping.
+  function publishedDefault(raw: unknown) {
     const f = setup()
-    f.stage.scopedInputs!.selectors = []
-    expect(f.plan).toThrow('AGENT_EFFECTIVE_INPUT_BLOCKED')
-    const version = { ...manifest, inputs: manifest.inputs.map((input) => ({ ...input, defaultValue: {kind: 'text', text: 'fixed default'} })) }
+    const version: CompositeManifest = { ...manifest,
+      inputs: manifest.inputs.map(input => ({ ...input, defaultValue: raw })) }
+    const digest = createHash('sha256').update(canonicalCompositeJson(version)).digest('hex')
     f.db.prepare('UPDATE composite_versions SET manifest=?, content_hash=? WHERE capability_id=? AND version=?').run(
-      JSON.stringify(version), createHash('sha256').update(canonicalCompositeJson(version)).digest('hex'), manifest.capabilityId, manifest.version
+      JSON.stringify(version), digest, manifest.capabilityId, manifest.version
     )
+    f.target.props.config = JSON.stringify({ref:{capabilityId:manifest.capabilityId,version:manifest.version,contentHash:digest}})
+    f.file.nodes.find(node=>node.id==='target')!.params.config=f.target.props.config
+    expect(resolveCompositeTarget(f.db,f.target.props.config,f.target.meta)?.manifest).toEqual(version)
+    f.stage.scopedInputs!.selectors=[]
+    const count = () => (f.db.prepare('SELECT count(*) AS n FROM flow_commands WHERE project_id=?').get('p') as {n:number}).n
+    const delivery = vi.fn(async (grant: FlowCommandGrant) => {
+      const command = grant.command
+      f.ledger.check({projectId:command.projectId,commandId:command.commandId,leaseId:grant.leaseId})
+      const plan = planCompositeInputBindings(version, commandInputMap(grant))
+      expect(plan.issues).toEqual([])
+      expect(plan.bindings).toHaveLength(1)
+      const binding=plan.bindings[0]
+      expect(binding.target).toEqual({nodeId:'n1',portId:'in-text'})
+      let rendered: Record<string,unknown>|undefined
+      const execution=textExecutor({
+        node:{id:'n1'},
+        runId:grant.runId,
+        shape:{props:{text:''}},
+        inputs:new Map([[binding.target.portId,[{
+          type:'text',value:binding.value,
+          source:{nodeId:'virtual-fixed-default',portId:'out-text',runId:grant.runId},createdAt:0
+        }]]]),
+        updateMeta: (patch: Record<string,unknown>) => { rendered=JSON.parse(String(patch.nodeResult)) }
+      } as unknown as NodeExecutionContext)
+      expect(execution.status).toBe('done')
+      const value={kind:'text',text:rendered?.text} as Extract<NodeValue,{kind:'text'}>
+      expect(value).toEqual({kind:'text',text:'fixed default'})
+      expect(rendered?.runId).toBe(grant.runId)
+      const output=collectCompositeOutputs(version,(nodeId,portId)=>nodeId==='n1'&&portId==='out-text'?value:undefined)
+      expect(output.issues).toEqual([])
+      expect(output.outputs).toEqual({result:{kind:'text',text:'fixed default'}})
+      f.target.meta.nodeRun={
+        runId:grant.runId,status:'success',startedAt:0,finishedAt:1,commandId:command.commandId,
+        commandLeaseId:grant.leaseId,nodeExecutionId:'default-execution',fixedInputs:command.inputs,
+        inputs:{},inputFingerprint:computeInputFingerprint({contractVersion:command.contractVersion,
+          config:f.target.props.config,text:f.target.props.text,sources:[]}),outputPorts:['out-result']
+      }
+      f.target.meta.nodeExtra=JSON.stringify(Object.fromEntries(Object.entries(output.outputs).map(([id,result])=>['out-'+id,result])))
+      f.file.meta.graphVersion++
+    })
+    const execute = () => {
+      // No drawn input edge or supplied asset substitutes for a public default.
+      f.file.edges=[]
+      const command={...f.command,inputs:[],expectedSemanticRevision:projectSemanticRevision(f.file)}
+      return createLedgerToolPort(f.ledger,delivery).execute(command,new AbortController().signal)
+    }
+    return {...f,version,count,delivery,execute}
+  }
+
+  it('requires a grant for a mandatory public port; an immutable published default needs no grant', async () => {
+    const f=publishedDefault('fixed default')
+    const noDefault=setup()
+    noDefault.stage.scopedInputs!.selectors=[]
+    expect(noDefault.plan).toThrow('AGENT_EFFECTIVE_INPUT_BLOCKED')
     expect(hostedCommandInputs(f.plan(), 'target')).toEqual({inputs: [], routedInputEdgeIds: []})
+    const internal=planCompositeInputBindings(f.version, new Map())
+    expect(internal.issues).toEqual([])
+    expect(internal.bindings.map(({target,value})=>({target,value}))).toEqual([
+      {target:{nodeId:'n1',portId:'in-text'},value:{kind:'text',text:'fixed default'}}
+    ])
+    expect(f.count()).toBe(0)
+    const receipt=await f.execute()
+    expect(receipt.state).toBe('committed')
+    expect(receipt.outputRefs).toHaveLength(1)
+    expect(f.assets.read('p',receipt.outputRefs[0].versionId).value).toEqual({kind:'text',text:'fixed default'})
+    expect(f.count()).toBe(1)
+    expect(f.delivery).toHaveBeenCalledTimes(1)
+    const replay=await f.execute()
+    expect(replay.outputRefs).toEqual(receipt.outputRefs)
+    expect(f.count()).toBe(1)
+    expect(f.delivery).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    {label:'former NodeValue-text default',value:{kind:'text',text:'fixed default'}},
+    {label:'wrong JSON object',value:{kind:'json',data:{unexpected:true}}}
+  ])('F14 rejects a malformed historical default as a substitute for a mandatory grant: $label', async ({value}) => {
+    // Preserve the previous falsely positive NodeValue wrapper, now as a negative.
+    const f=publishedDefault(value)
+    expect(f.plan).toThrow('AGENT_EFFECTIVE_INPUT_BLOCKED')
+    const internal=planCompositeInputBindings(f.version,new Map())
+    expect(internal.issues).toEqual([expect.objectContaining({code:'INPUT_DEFAULT_INVALID',phase:'input',publicPortId:'text'})])
+    expect(internal.bindings).toHaveLength(0)
+    await expect(f.execute()).rejects.toMatchObject({code:'INPUT_DEFAULT_INVALID',phase:'input'})
+    expect(f.count()).toBe(0)
+    expect(f.delivery).not.toHaveBeenCalled()
+  })
+
+})
+
+describe('V2 independent I x F: composite command admission checks actual internal defaults/exclusivity',()=>{
+  function setup(candidate:CompositeManifest) {
+    const f=fixture('inline');f.target.props.config=JSON.stringify({manifest:candidate})
+    const node=f.file.nodes.find(n=>n.id==='target')!;node.params={...node.params,config:f.target.props.config}
+    const resolved=resolveCompositeTarget(f.db,f.target.props.config,f.target.meta)
+    if(resolved)node.ports=[...resolved.inputs,...resolved.outputs]
+    f.file.edges=[];f.command.inputs=[];f.command.expectedSemanticRevision=projectSemanticRevision(f.file)
+    return {...f,count:()=> (f.db.prepare('SELECT count(*) AS n FROM flow_commands').get() as {n:number}).n}
+  }
+  it('a no-input internally grouped clip is denied before a command grant is persisted',async()=>{
+    const {nodeContract}=await import('../src/shared/agent-access/node-contracts');const record=nodeContract('video-clip')!
+    const graphNode={...structuredClone(manifest.graph.nodes[0]),nodeType:'video-clip',contractVersion:record.contractVersion,
+      ports:[...record.ports.in,...record.ports.out].map(p=>({id:p.id,name:p.name??p.id,dir:p.dir,type:p.type,required:p.required,cardinality:p.cardinality,...(p.schema?{schemaRef:{id:p.schema.split('@')[0],version:Number(p.schema.split('@')[1])}}:{})}))}
+    const candidate={...structuredClone(manifest),inputs:['audio','video'].map(type=>({id:type,label:type,type,required:false,cardinality:'one',targets:[{nodeId:'n1',portId:'in-'+type}]})),outputs:[{id:'result',label:'result',type:'video',required:false,cardinality:'one',source:{nodeId:'n1',portId:'out-video'}}],graph:{nodes:[graphNode],edges:[]}} as CompositeManifest
+    const f=setup(candidate)
+    // Shared effective-input contract and runtime use INPUT_EXCLUSIVE_GROUP,
+    // retaining the exact internal locator; no separate Agent-only code.
+    expect(planCompositeInputBindings(candidate,new Map()).issues).toEqual([
+      expect.objectContaining({code:'INPUT_EXCLUSIVE_GROUP',phase:'input',nodeId:'n1',portId:'in-video',message:expect.stringContaining('source-media')})
+    ])
+    const deliver=vi.fn(async()=>{})
+    await expect(createLedgerToolPort(f.ledger,deliver).execute(f.command,new AbortController().signal))
+      .rejects.toMatchObject({code:'INPUT_EXCLUSIVE_GROUP',phase:'input'})
+    expect(f.count()).toBe(0)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+  it.each([{value:'stored literal',valid:true},{value:{kind:'text',text:'wrong default shape'},valid:false}])('literal/default value shape $valid: the real host issues exactly one/zero grants',({value,valid})=>{
+    const candidate=structuredClone(manifest);candidate.inputs[0].defaultValue=value
+    const f=setup(candidate)
+    if(valid){expect(f.ledger.prepare(f.command).state).toBe('ready');expect(f.count()).toBe(1)}
+    else{expect(()=>f.ledger.prepare(f.command)).toThrow();expect(f.count()).toBe(0)}
   })
 })

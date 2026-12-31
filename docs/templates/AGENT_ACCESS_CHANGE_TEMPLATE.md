@@ -3,7 +3,9 @@
 当前维护要求：[GUI／CLI／MCP业务一致性规范](../../AGENT_PARITY_SPEC.md)。
 新增GUI业务能力必须同包实现两个外部入口，历史欠账按完整计划迁移；规范要求不等于自动门禁已实现。
 
-依据：[主规范](../../AGENT_ACCESS_SPEC.md)、[同步维护规范](../local-agent-access/03-change-enforcement.md)、[覆盖清单](../local-agent-access/02-capability-matrix.md)。本模板已纳入仓库维护规则；自动门禁目前只覆盖登记、生成一致性和受保护源码影响确认，实际边界见[交付台账](../local-agent-access/05-a0-a1-minimal-delivery.md)。
+依据：[主规范](../../AGENT_ACCESS_SPEC.md)、[现行接入地图](../local-agent-access/README.md)、[机器契约](../local-agent-access/generated/contracts.json)。本模板已纳入仓库维护规则；自动门禁目前只覆盖登记、生成一致性和受保护源码影响确认，实际边界见[交付台账](../local-agent-access/05-a0-a1-minimal-delivery.md)。
+
+旧 02/03 计划仅留历史追溯；跨层公共规则与验收缺口见[协议索引](../protocol-trace.json)。
 
 可粘贴到现有任务/PR记录。字段不适用时说明原因；本模板不包含用户正文、凭据或供应商原始响应。
 

@@ -18,10 +18,11 @@ function archivedText(entry: ArchivedDeliverySnapshot, nodeType: string): string
   return result || entry.mediaPath ? '已归档媒体' : entry.text || '没有可预览的正文。'
 }
 
-export function AgentStageHistory({ items, nodeType, draftType, onUse }: {
+export function AgentStageHistory({ items, nodeType, draftType, onUse, onForkText }: {
   items: ArchivedDeliverySnapshot[]
   nodeType: string
   draftType?: HumanTaskValue['kind']
+  onForkText?: (text:string) => void
   onUse: (value: HumanTaskValue) => void
 }): React.JSX.Element {
   return (
@@ -34,6 +35,10 @@ export function AgentStageHistory({ items, nodeType, draftType, onUse }: {
             <details className="ass-history-item" key={item.archiveId}>
               <summary>{'归档 #' + (items.length - index) + ' · ' + new Date(item.archivedAt).toLocaleString('zh-CN', { hour12: false })}</summary>
               <pre>{archivedText(item, nodeType)}</pre>
+              {onForkText && (()=>{const draft=archivedHumanDraft(item);const value=parseStoredNodeValue(item.nodeResult??'')
+                const text=draft&&(draft.kind==='text'||draft.kind==='json')?humanDeliveryText(draft):
+                  value&&(value.kind==='text'||value.kind==='markdown')?value.text:value?.kind==='json'?JSON.stringify(value.data,null,2):item.text
+                return text?<button type="button" className="ass-chip-btn" onClick={()=>onForkText(text)}>从此处试写</button>:null})()}
               {historical && historical.kind === draftType && (historical.kind === 'text' || historical.kind === 'json') && (
                 <button type="button" className="ass-chip-btn" onClick={() => onUse(historical)}>用作草稿</button>
               )}

@@ -1,3 +1,4 @@
+import { chatBodyEditIssue } from '../../shared/agent-access/chat-output-guard'
 import {
   GRAPH_NODE_TEXT_MAX_CHARS,
   resolvePatchReferences,
@@ -16,10 +17,10 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import * as projects from '../store/projects.repo'
 import { listMedia, getMediaAbsPath, updateMediaMetadata } from '../store/media.repo'
 import { probeMedia } from '../media/media-probe'
-import { getVerifiedCompositeVersion } from '../store/composite.repo'
+import { compositeInstanceHasActiveRun, getVerifiedCompositeVersion } from '../store/composite.repo'
 import { AccessFailure, type AccessDiagnosticsContext } from './access-failure'
 import { previewCompositeUpgrade } from './composite-ops'
-import type { AccessDesktop } from './desktop'
+import { DesktopAccessError, type AccessDesktop } from './desktop'
 import {
   buildGraphPatchPreview,
   getGraphPatchPreview,
@@ -194,6 +195,8 @@ export function prepareTimelineOps(file: ProjectFile, ops: GraphPatchOp[]): Grap
  */
 function resolveNodeMedia(file: ProjectFile, ops: readonly GraphPatchOp[]): MediaResolutionMap {
   const resolutions: MediaResolutionMap = Object.create(null)
+  const chatIssue = chatBodyEditIssue(file.nodes, ops)
+  if (chatIssue !== undefined) throw new AccessFailure('INVALID_INPUT', 'precheck', `op[${chatIssue}]: chat.patch required`)
   if (!ops.some((op) => (op.action === 'node.create' || op.action === 'node.update') && op.media))
     return resolutions
   const catalog = new Map(listMedia(file.meta.id).map((asset) => [asset.id, asset]))
@@ -239,7 +242,8 @@ export interface GraphPatchOpsContext {
 export async function applyCompositeUpgradeOp(
   ctx: GraphPatchOpsContext,
   input: Record<string, unknown>,
-  markCommitted: () => void
+  markCommitted: () => void,
+  markRolledBack?: () => void
 ): Promise<unknown> {
   const projectId = String(input.projectId ?? '')
   const nodeId = String(input.nodeId ?? '')
@@ -265,7 +269,10 @@ export async function applyCompositeUpgradeOp(
     canonicalCompositeJson(requested.manifest) !== canonicalCompositeJson(stored.manifest)
   )
     throw new AccessFailure('INVALID_INPUT', 'precheck', 'next-manifest-not-published-snapshot')
-  const patch = (await executeGraphPatchOp(
+  let admissionWitness: string | null = null
+  let patch: { graphVersion: number }
+  try {
+    patch = (await executeGraphPatchOp(
     ctx,
     projectId,
     ctx.activeProjectId(),
@@ -284,8 +291,37 @@ export async function applyCompositeUpgradeOp(
         }
       ]
     },
-    markCommitted
+    markCommitted,
+    () => {
+      // The original preview is read-only; a durable runner can claim this
+      // instance while the desktop validates the patch, without editing the graph.
+      if (compositeInstanceHasActiveRun(projectId, nodeId))
+        throw new AccessFailure('UPGRADE_BLOCKED', 'patch-admission', 'RESOURCE_BUSY')
+      admissionWitness = projects.captureProjectRollbackWitness(projectId, input.expectedGraphVersion as number)
+    },
+    nodeId
   )) as { graphVersion: number }
+  } catch (error) {
+    // An explicit sender-bound renderer report is a necessary but insufficient
+    // rollback witness. Never reinterpret a lost/late reply or an unchanged
+    // fallback projection as a definitive failure. Only this operation owns
+    // the admission snapshot and a non-retryable, verified rollback code.
+    if (error instanceof DesktopAccessError && error.unknownOutcome &&
+        error.code === 'COMPOSITE_REBIND_ROLLBACK_CANDIDATE' && admissionWitness &&
+        ctx.activeProjectId() === projectId && markRolledBack) {
+      const after = projects.captureProjectRollbackWitness(projectId, input.expectedGraphVersion as number)
+      if (after !== null && after === admissionWitness) {
+        markRolledBack()
+        throw new AccessFailure('COMPOSITE_UPGRADE_ROLLED_BACK', 'patch-verify', 'original-snapshot-and-index-verified')
+      }
+    }
+    throw error
+  }
+  const observed = projects.openProject(projectId)?.nodes.find(node => node.id === nodeId)
+  let config: { capabilityId?: unknown; version?: unknown; contentHash?: unknown } | undefined
+  try { config = JSON.parse(String(observed?.params?.config ?? '')) } catch { /* unknown */ }
+  if (!observed || config?.capabilityId !== next.capabilityId || config?.version !== next.version || config?.contentHash !== record.contentHash)
+    throw new AccessFailure('STORAGE_INCONSISTENT', 'patch-verify', 'fixed-binding-not-observed')
   return {
     projectId,
     nodeId,
@@ -509,7 +545,9 @@ export async function executeGraphPatchOp(
   id: string,
   activeId: string | null | undefined,
   input: Record<string, unknown>,
-  markCommitted: () => void
+  markCommitted: () => void,
+  validateAdmission?: () => void,
+  upgradeNodeId?: string
 ): Promise<unknown> {
   if (id !== activeId || !ctx.desktop)
     throw new AccessFailure(
@@ -610,13 +648,14 @@ export async function executeGraphPatchOp(
     (version) => {
       if (ctx.activeProjectId() !== id)
         throw new AccessFailure('RESOURCE_BUSY', 'desktop-ownership')
-      assertProjectHasNoActiveTasks(id)
+      assertProjectHasNoActiveTasks(id, upgradeNodeId ? { nodeId: upgradeNodeId, phase: 'patch-admission' } : undefined)
       const admitted = projects.openProject(id)
       if (!admitted || admitted.meta.graphVersion !== version)
         throw new AccessFailure('REVISION_CONFLICT', 'patch-admission')
       const rechecked = prepareTimelineOps(admitted,input.ops as GraphPatchOp[])
       if (JSON.stringify(rechecked)!==JSON.stringify(patchOps)) throw new AccessFailure('REVISION_CONFLICT','patch-admission','timeline-source-changed')
       resolveNodeMedia(admitted, patchOps)
+      validateAdmission?.()
       markCommitted()
       return admitted.meta
     }

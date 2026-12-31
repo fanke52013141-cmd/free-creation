@@ -44,11 +44,12 @@ function asContract(port: PortDecl): NodePortContract {
     type: port.type,
     cardinality: port.cardinality,
     required: port.required,
+    ...(port.dir === 'in' && port.exclusiveGroup ? { exclusiveGroup: port.exclusiveGroup } : {}),
     ...(port.schema ? { schema: port.schema.id + '@' + port.schema.version } : {})
   }
 }
 
-function actualPorts(
+export function resolvedCompositeNodePorts(
   node: CompositeGraphNode,
   getCapability?: (id: string, version: string) => CompositeManifest | null
 ): NodePortContract[] | undefined {
@@ -93,11 +94,11 @@ export function verifyCompositeNodeSnapshot(
     issues.push({
       code: 'NODE_CONTRACT_VERSION_UNAVAILABLE',
       path: path + '.contractVersion',
-      message: '找不到固定版本的节点执行契约：' + node.nodeType + '@' + node.contractVersion
+      message: '找不到固定版本的节点执行契约：' + node.nodeType + '@' + node.contractVersion + '；请迁移后重新发布或使用已保留的原版本'
     })
     return issues
   }
-  const ports = actualPorts(node, getCapability)
+  const ports = resolvedCompositeNodePorts(node, getCapability)
   if (!ports) return issues
   const actual = new Map(ports.map((port) => [port.id, port]))
   for (const port of actual.values()) {

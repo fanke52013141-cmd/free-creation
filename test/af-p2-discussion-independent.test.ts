@@ -118,7 +118,7 @@ function shape(id: string, type: CanvasNode['type'], text = '', config: object =
 
 function project(id: string, privateBytes: number) {
   const draft = shape(DRAFT, 'processor', '', { operation: 'pass' })
-  draft.meta.nodeRun = { status: 'success', runId: 'p2-existing-result' }
+  draft.meta.nodeRun = { status: 'success', runId: 'p2-old-result', startedAt: 1, inputs: {} }
   draft.meta.nodeResult = JSON.stringify({ kind: 'text', text: OLD_DRAFT + '-' + id })
   const shapes = [
     shape(
@@ -175,6 +175,7 @@ function project(id: string, privateBytes: number) {
     tldrawSnapshot: { store: Object.fromEntries(shapes.map((item) => [item.id, item])) }
   }
   const setDraft = (text: string) => {
+    draft.meta.nodeRun = { status: 'success', runId: 'p2-current-result', startedAt: 2, inputs: {} }
     draft.meta.nodeResult = JSON.stringify({ kind: 'text', text })
     file.meta.graphVersion++
   }

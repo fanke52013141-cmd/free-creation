@@ -7,12 +7,14 @@ const stylesheet = read('src/renderer/src/assets/scrollbars.css')
 describe('全局隐藏滚动条规则', () => {
   it('应用入口加载公共规则，未来区域自动继承', () => {
     expect(read('src/renderer/src/main.tsx')).toContain("import './assets/scrollbars.css'")
-    // 规则带资源库例外（用户要求的"批量管理快速浏览"豁免），因此不再是无条件 `* {`；
-    // 仍然要求它是一条全局规则并覆盖所有非例外区域。
-    expect(stylesheet).toContain('*:not(.library-resource-browser) {')
+    // 8a7e9bb7 removed the library exception; assert that these declarations
+    // belong to unconditional global selectors, not an exception or a comment.
+    const rules = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(rules).toMatch(/(?:^|})\s*\*\s*\{[^}]*scrollbar-width:\s*none\s*!important/)
+    expect(rules).not.toContain(':not(.library-resource-browser)')
     expect(stylesheet).toContain('scrollbar-width: none !important')
     expect(stylesheet).toContain('scrollbar-gutter: auto !important')
-    expect(stylesheet).toContain('*:not(.library-resource-browser)::-webkit-scrollbar')
+    expect(rules).toMatch(/(?:^|})\s*\*::-webkit-scrollbar\s*\{[^}]*display:\s*none\s*!important/)
     expect(stylesheet).toContain('display: none !important')
   })
   it('保留 overflow 和交互，不再创建可见阅读滑块', () => {

@@ -6,6 +6,7 @@
 
 | 要做的事 | 从这里开始 |
 | --- | --- |
+| 跨层共同规则与证据 | [公共执行协议草案](EXECUTION_PROTOCOL_SPEC.md)、[条款索引](protocol-trace.json)，领域现行规则优先，不以草案代替已验收事实 |
 | 开始或移交开发 | [仓库工程约束](../AGENTS.md)；本指南的工作流 |
 | UI、节点形态、边线、滚动、键盘、弹窗 | [UI 设计与验收入口](UI_DESIGN_GUIDE.md)；[节点 UI 统一规范](NODE_UI_STANDARD.md)；[暗色配色](UI_DARK_COLOR_STANDARD.md)、[弹窗](UI_MODAL_STANDARD.md)、[引用](NODE_REFERENCE_SPEC.md)、[节点分类与颜色](NODE_COLOR_SPEC.md) 各管其专项。运行状态及待办行为须与真实台账一致 |
 | 单节点输入、配置、执行器、输出和协议迁移 | [节点契约](../NODE_CONTRACT_SPEC.md)；[节点符合性矩阵](NODE_COMPLIANCE_MATRIX.md) 是对照表，不是新规范 |
@@ -15,6 +16,18 @@
 | 画布原生 Agent Flow、协作、审核与状态 | [Agent Flow 规范](AGENT_FLOW_SPEC.md)；[开发台账](BACKLOG.md) 查现状和遗留事项 |
 | 外部 CLI／MCP、业务动作同步、兼容与支持范围 | [外部接入文档地图](local-agent-access/README.md)、[接入规范](../AGENT_ACCESS_SPEC.md)、[三入口一致性](../AGENT_PARITY_SPEC.md)。机器定义以[生成契约](local-agent-access/generated/contracts.json)和本机 `capability.list` 为准，枚举不等于真实可用 |
 | 日志字段、故障恢复、工程与数据安全 | [日志规范](../LOGGING_SPEC.md)、[覆盖清单](LOGGING_COVERAGE.md)与本指南 §3–4。Windows 授权的设计和阶段证据见[安全方案](CANVAS_STUDIO_SECURITY_PLAN.md)、[P1 授权](security/01-P1-license-delivery.md)、[P2 密钥库](security/02-P2-keystore-delivery.md)、[开发授权操作](security/03-dev-license-operations.md)，不是对所有版本的发行保证 |
+
+### 产品对象不是同一个存储或运行协议
+
+| 对象 | 存储身份 | 可否直接运行 | 删除影响 | 迁移方式 |
+| --- | --- | --- | --- | --- |
+| 单节点 | 项目、节点实例、节点契约版本 | 具备实际输入及前置即可单卡运行 | 删除该实例及相关连接；历史事实按保留规则 | 明确配置/契约迁移，保留历史运行 |
+| 选区或整张普通画布 | 项目语义图、运行范围、运行 ID | 按普通画布计划运行 | 不把历史结果当当前输出 | 在固定图与输入范围内恢复 |
+| 我的普通模板／官方蓝图 | 库条目及版本；插入复制成独立实例 | 插入后在画布执行，不把模板 ID 当组合能力 ID | 删除库条目不反向删除已插入画布；官方原版规则见指南 | 重插或经显式保存发布 |
+| 发布组合节点流（composite） | 定义 ID、固定公开版本、实例 ID；独立运行归属 | 允许按该版契约执行；外部运行仍需工作台 | 归档、物理删除、铺开和拆分依据引用检查，保留既有运行依据 | 预览升级并显式应用，不静默换版 |
+| Agent Flow 主控／FlowGraph | 画布语义与编译固定版、父运行与子任务/命令台账 | 由主控按已授权路由、决定和交付运行 | 不删除或替代原授权、命令、历史运行事实 | 按定义、版本及已有台账恢复，不重造拓扑 |
+
+详细行为见[默认节点流指南](DEFAULT_NODE_FLOWS.md)、[节点流](NODE_FLOW_SPEC.md)和[Agent Flow](AGENT_FLOW_SPEC.md)；本表是导航摘要。
 
 ### 遇到互相矛盾的文字
 

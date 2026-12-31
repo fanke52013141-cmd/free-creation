@@ -9,6 +9,7 @@ import { canonicalCompositeJson, compositeContentHash, parseCompositeManifest } 
 import { validateCompositePublication, type CompositeValidationIssue, type CompositeValidationResult } from '../../shared/composite/validate'
 import { readCompositeInstanceConfig } from '../../shared/composite/instance-config'
 import { planCompositeUpgrade } from '../../shared/composite/upgrade'
+import { compositeVersionKey, validateCompositeExpansion, type CompositeExpansionIssue } from '../../shared/composite/expansion'
 import { CompositePublishError, compositeErrorCode } from '../../shared/composite/errors'
 import { newSpanId, newTraceId } from '../../shared/observability'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
@@ -99,6 +100,24 @@ export function validateStoredCompositePublication(
     return versions.get(key) ?? null
   }
   return validateCompositePublication(manifest, { getCapabilityVersion })
+}
+
+/** Validate the whole fixed tree (identity, digest, cycles, budgets) before comparing semantics.
+ * No cache survives this preview/transaction; previously accepted bytes are never rewritten. */
+export function fixedComparisonTree(previous: CompositeManifest, next: CompositeManifest, db=getDb()):
+  {ok:true;lookup:(id:string,version:string)=>CompositeManifest|null} | {ok:false;issue:CompositeExpansionIssue} {
+  const versions = new Map<string,CompositeVersionRecord | null>()
+  const record = (id:string,version:string): CompositeVersionRecord | null => {
+    const key = compositeVersionKey(id,version)
+    if (!versions.has(key)) versions.set(key,getVerifiedCompositeVersion(id,version,db))
+    return versions.get(key) ?? null
+  }
+  for (const root of [previous,next]) {
+    const expanded=validateCompositeExpansion(root,ref=>record(ref.capabilityId,ref.version),{allowNestedManualGate:true})
+    if (!expanded.ok) return {ok:false as const,issue:expanded.issue}
+  }
+  return {ok:true as const,lookup:(id:string,version:string):CompositeManifest | null =>
+    versions.get(compositeVersionKey(id,version))?.manifest ?? null}
 }
 
 /** Parse/normalize once, including optional undefined fields that SQLite JSON will drop. */
@@ -280,7 +299,9 @@ export async function publishCompositeVersion(
         }
       }
 
-      const existing = getCompositeVersion(snapshot.capabilityId, snapshot.version, db)
+      const target = checkCompositeVersion(snapshot.capabilityId,snapshot.version,db)
+      if (target.status === 'inconsistent') throw new CompositePublishError('STORAGE_INCONSISTENT','已发布版本记录不完整')
+      const existing = target.record
       if (existing) {
         if (existing.contentHash === contentHash && compositeVersionIntact(existing))
           return { record: existing, created: false }
@@ -304,14 +325,17 @@ export async function publishCompositeVersion(
       const validation = validateStoredCompositePublication(snapshot, db)
       if (!validation.ok) throw publicationFailure(validation.issues)
 
-      if (latestVersion && snapshot.version.split('.')[0] === latestVersion.split('.')[0]) {
-        const previous = getCompositeVersion(snapshot.capabilityId, latestVersion, db)
-        if (previous) {
-          const { impact } = planCompositeUpgrade(previous.manifest, snapshot, [])
+      if (latestVersion) {
+        const previous = getVerifiedCompositeVersion(snapshot.capabilityId, latestVersion, db)
+        if (!previous) throw new CompositePublishError('STORAGE_INCONSISTENT','发布基线缺失或与摘要不一致')
+        const tree=fixedComparisonTree(previous.manifest,snapshot,db)
+        if(!tree.ok) throw new CompositePublishError('STORAGE_INCONSISTENT','无法核实用于兼容比较的固定依赖', {issues:[tree.issue]})
+        if (snapshot.version.split('.')[0] === latestVersion.split('.')[0]) {
+          const { impact } = planCompositeUpgrade(previous.manifest, snapshot, [], tree.lookup)
           if (impact.removedInputs.length || impact.removedOutputs.length ||
               impact.typeChanged.length || impact.schemaChanged.length ||
               impact.cardinalityChanged.length || impact.requiredChanged.length ||
-              impact.addedRequiredInputs.length) {
+              impact.addedRequiredInputs.length || impact.narrowedGroups.length || impact.defaultChanged.some((item) => item.callerMustProvide)) {
             const message = '公开端口存在不兼容变更，请递增主版本号'
             throw new CompositePublishError('PUBLISH_INVALID', message, {
               capabilityId: snapshot.capabilityId,
@@ -374,18 +398,20 @@ export function compositeVersionIntact(record: CompositeVersionRecord): boolean 
       record.contentHash
 }
 
-export function getVerifiedCompositeVersion(
-  capabilityId: string,
-  version: string,
-  db = getDb()
-): CompositeVersionRecord | null {
+export function checkCompositeVersion(capabilityId:string, version:string, db=getDb()):
+  {status:'absent'|'inconsistent';record:null} | {status:'verified';record:CompositeVersionRecord} {
   try {
     const record = getCompositeVersion(capabilityId, version, db)
-    return record && compositeVersionIntact(record) ? record : null
+    if (!record) return {status:'absent',record:null}
+    return compositeVersionIntact(record) ? {status:'verified',record} : {status:'inconsistent',record:null}
   } catch (error) {
-    if (error instanceof SyntaxError) return null
+    if (error instanceof SyntaxError) return {status:'inconsistent',record:null}
     throw error
   }
+}
+
+export function getVerifiedCompositeVersion(capabilityId:string, version:string, db=getDb()): CompositeVersionRecord | null {
+  return checkCompositeVersion(capabilityId,version,db).record
 }
 
 export function getCompositeCapability(capabilityId: string): CompositeCapabilitySummary | null {

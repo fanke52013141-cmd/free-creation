@@ -106,3 +106,21 @@ describe('组合实例版本升级（P4）', () => {
     expect(plan.impact.breaking[0]).toMatchObject({ nodeId: 'shape:outer', edgeId: 'edge:1' })
   })
 })
+
+describe('V06 preserve NF-11.2/11.3 when interpreting defaults',()=>{
+  it('new required public input with a valid default still blocks existing-instance upgrade',()=>{
+    const old=manifest(), next=manifest({version:'2.0'})
+    next.inputs.push({...next.inputs[0]!,id:'new-port',defaultValue:'valid source'})
+    const p=planCompositeUpgrade(old,next,[])
+    expect(p.ok).toBe(false);expect(p.impact.addedRequiredInputs).toEqual(['in-new-port'])
+  })
+  it('an existing required flag change alone remains reported rather than blocking the instance',()=>{
+    const old=manifest(), next=manifest({version:'2.0'});old.inputs[0]!.required=false
+    const p=planCompositeUpgrade(old,next,[])
+    expect(p.ok).toBe(true)
+    expect(p.impact.requiredChanged).toEqual([{portId:'in-requirements',from:false,to:true}])
+    old.inputs[0]!.required=true;old.inputs[0]!.defaultValue='A'
+    expect(planCompositeUpgrade(old,next,[]).ok).toBe(false)
+    expect(planCompositeUpgrade(old,next,[{dir:'in',portId:'in-requirements',type:'text',cardinality:'one'}]).ok).toBe(true)
+  })
+})

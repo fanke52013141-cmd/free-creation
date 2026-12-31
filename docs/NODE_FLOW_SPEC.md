@@ -2,10 +2,10 @@
 title: 节点流（composite）规范
 status: active
 version: 1.0
-last-verified: 2026-12-14
-baseline-commit: 14b91caf
-verification-evidence: ./NODE_PROTOCOL_REVIEW_2026_12_14.md
-verification-scope: 固定代码树、机器契约与已有回归证据；不是供应商或发布验收
+last-verified: 2026-12-29
+baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+verification-scope: 既有 F/S 单元、输入绑定、版本升级、保存回滚及固定结果专项；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 owner: Canvas Studio 规范组
 supersedes: NODE_CONTRACT_SPEC.md §8.0（单节点契约见 NODE_CONTRACT_SPEC，组合语义以本文为唯一权威）
 machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/contracts.json
@@ -114,8 +114,8 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 **NF-4.3【现行】依赖锁定**：内部图里每一种 `nodeType@contractVersion`，都必须在 `dependencies` 中以 `kind: node` 登记，否则报 `DEPENDENCY_MISSING`。目的是防止注册表升级后，同一版本的节点流静默换用新的节点实现。
 
 **NF-4.4【现行·BL-13】** 新发布禁止公开内联自由格式 `schema`（`INLINE_SCHEMA_REMOVED`）。公开和内部 JSON 端口须引用已注册的 `schemaRef {id, version}`。核对节点契约版本、配置解析的动态端口和快照，防止未知端口、错误方向、Schema、类型、过宽基数或缺少真实必填输入；不能把迭代/机位伪装成 JSON。
-- 【历史】不改写既有快照或摘要；v1/v2 分开处理。隔离执行器可对完全没有 `ports` 的历史 v2 快照从同一固定契约恢复校验，不能把显式错误快照或缺席的旧契约改成当前新版。
-- 【目标】历史缺快照的公开入口兼容一致。公开 headless 执行前还做持久化结构/边界校验，对缺少映射端口快照的历史数据可能先拒绝（见复核记录）；不能因隔离执行正例就承诺所有入口兼容。
+- 【历史】不改写既有快照或摘要；v1/v2 分开处理。仅运行时 v2 且某内部节点完全没有 `ports` 字段时，允许从可核实的原发布版本及相同节点契约/配置恢复内存校验；保留实际端口映射、方向、类型、Schema、基数和边序。显式错误快照、固定契约不存在、引用摘要坏或无原发布证明一律拒绝，不猜当时端口，不借最新版补料。
+- 【实施】外部固定版查询/运行/重试/续跑与隔离执行器共用 `validateRecoveredPortBoundary`，派发前核对持久化摘要和冻结依赖。恢复内存投影不得成为新摘要、发布版本、执行输入快照或历史检查点；续跑保留原运行号与已完成步骤。旧版只有完整内嵌快照的正常执行不变；缺端口的内嵌 v2 还需找到一致的原发布记录。真实桌面与 CLI/MCP 传输层的验收需独立取证，不能从隔离宿主/协议解析器推定完成。
 
 ---
 
@@ -150,8 +150,8 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 
 **NF-6.1【现行】结构**：内部节点 ID 唯一；边引用的节点存在；端口存在且方向为 `out → in`；没有重复边；单值（`one`）输入端口最多一条内部入边（`PORT_CARDINALITY`）；DAG（`CYCLE`）。
 
-**NF-6.2【现行】必填满足**：每个必填内部输入端口，必须满足以下之一：有内部入边；被公开输入绑定；节点契约认可的固定输入（文本节点非空正文满足 `in-text`；带 `mediaRefs` 的资产节点满足媒体输入）。否则报 `REQUIRED_INPUT_UNBOUND`。
-- **NF-6.2a【现行·BL-13】** 图片、视频和音频固定输入按端口类型匹配 `mediaRefs[].mime`。文件端口可接受任意文件 MIME。
+**NF-6.2【现行】必填满足**：每个必填内部输入端口，必须满足以下之一：有内部有效来源；被公开输入实际供值；节点契约认可的固定输入（文本节点非空正文满足 `in-text`）。图片/音频/视频/文件素材是仅出端口的资产源，须从其真实输出边供给目标，不能把处理卡的旧结果 `mediaRefs` 直接当作必填入端。否则报 `REQUIRED_INPUT_UNBOUND`（运行时 `INPUT_REQUIRED`）。
+- **NF-6.2a【现行·BL-13】** 固定素材只恢复 `mediaRefs[0]`，检查完整引用并按实际素材类型匹配 MIME（文件素材接受任意非空 MIME）；不能跳过坏引用另找后续匹配项。缺失或错型素材不是等待模型产生的待定输出，不能满足消费目标的必填或必选组。显式错型的固定素材即使直接作为公开输出也在运行准入拒绝，不能用节点标题或端口标称类型冒充产物。
 
 **NF-6.3【现行】公开映射**：公开输入必须映射到存在的输入端口，同一个内部目标不能被两个公开输入占用（`INPUT_DUPLICATE_TARGET`），JSON 公开输入必须有 `schemaRef`；**单值输入口已有内部入线时不能再绑定公开输入**（`PORT_CARDINALITY`，保存时自动移除该 target 并提示）；公开输出必须来自存在的输出端口，类型匹配（`OUTPUT_TYPE_MISMATCH`），多值来源不能声明为单值公开输出。
 
@@ -164,7 +164,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 **NF-6.7【现行】预算（发布期）**：按 `graph.nodes` 中每个真实节点流调用实例递归检查固定版本依赖、环、最大深度，以及展开节点和连线总量（NF-10.2）。`dependencies` 是版本索引，不是实例计数；其去重不会改变预算。
 
 
-**NF-6.8【目标·前置覆盖差距】** 组合不能削弱单节点的组级输入规则。声明在实际 `PortDecl.exclusiveGroup` 的二选一（如声音调整、语音转字幕）目前仍由内部节点在执行时校验；快照和发布门禁尚不完整表达组级约束。不能将结构可发布理解为组合已满足组约束。待补静态可判定的互斥/必选与运行输入预检，并以无效分支不得派发已知无效任务作回归。
+**NF-6.8【现行】** 真实输入约束跟随固定节点契约版本和实例配置。声音调整、语音转字幕和视频截取的 `source-media` 按每个实例分别计算，不跨节点或调用汇总。发布拒绝静态不可满足的映射；执行前以当前实参拒绝可判定的违规值，内部上游未发生的值继续等待实际消费时复核。入端组约束不写进旧严格 manifest，也不适用于输出。外部目录需显式 opt-in；见文末“固定公开输入”。
 
 
 ---
@@ -292,6 +292,12 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 **NF-11.4【现行】** 升级预检和升级应用三入口一致（`composite.upgrade.preview / apply`）；阻断项定位到具体的外层节点和边。
 
 **NF-11.5【现行 · BL-34】** 桌面升级应用占**单个撤销步**，保存失败时回滚画布变更。升级不会自动重跑任务。GUI 与 Agent 同源置旧版输出为过期，保留历史记录及已物化资产，保留兼容连线。本轮下游不得把旧值或上次成功当作新版结果；需先显式运行升级后的实例。
+- 预检不占用实例。CLI/MCP 的桌面准入及三入口共用的持久化提交均须防止换绑正在运行或等待输入的实例，即使画布仍显示空闲；这不应阻断改名等不改变绑定的编辑。
+- 单实例升级（包括 `graph.patch` 的固定版本换绑）先从已发布固定契约和当前图修订派生隔离的候选快照与图，不将未提交的新绑定、结果清空或撤销步写入在线画布。成功保存回执必须属于同一保存槽、同一画布代际、同一项目，并确认精确的 `expectedGraphVersion + 1`；随后仅在当前实例绑定及关联连线/端口契约仍符合预检时，将换绑落入真实画布的一个撤销步。失败不创建升级撤销步；独立编辑及其撤销/重做历史保留，不复活已删除或被其他绑定、运行接管的实例。
+- 候选保存与普通保存共用一个协调槽。真正的独立文档编辑仍须保持 dirty 并完成普通后续保存。仅在该保存槽的确认回执属于同一宿主，已采用的落盘 baseline 与当前文档完全相同、没有 pending 或待初始化快照且同步检测无未提交文档时，才确认已被落盘覆盖的当前修改序号。纯升级或跨帧编辑最终还原原图的情形不重复保存；保留真实独立编辑。未确认、宿主切换或缺少证明时不吞掉 dirty、不以旧回执结束新宿主的保存任务。
+- 真实存储拒绝且经过同一请求、原画布和严格物理回滚证明后，CLI/MCP `composite.upgrade.apply` 可返回 `failed / COMPOSITE_UPGRADE_ROLLED_BACK / retryable=false`。证明必须在项目写入锁与恢复副本锁下核实主文件及 `.bak` 原始字节、完整项目 SQLite 索引行及提交 token 未变，并且无待决恢复副本、journal 或可提升临时文件；拒绝码不等于自动重试授权。不能建立证明，或回执丢失、并发绑定/连线冲突、切换宿主和重启后的不确定情况，仍按 `OUTCOME_UNKNOWN` 核对，不自动重放。
+- 固定版本换绑以 SQLite 准入检查和提交标记为界；不能仅因新图文件已转正就对外公布新绑定。提交前，其他进程和重开读取旧绑定；提交后只能按新绑定启动顶层实例。普通画布编辑的强退恢复语义不受影响。
+
 
 ---
 
@@ -354,6 +360,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 | 运行·输入/输出 | `INPUT_REQUIRED`、`INPUT_PORT_UNKNOWN`、`INPUT_TYPE_UNSUPPORTED`、`INPUT_VALUE_INVALID`、`REQUIRED_OUTPUT_MISSING`、`OUTPUT_TYPE_MISMATCH`、`OUTPUT_VALUE_INVALID` | 保留失败阶段和可定位端口，不把错值当作输出 |
 | 运行·准入 | `COMPOSITE_REF_NOT_RESOLVED`、`NESTED_MANUAL_GATE_UNSUPPORTED`、`RECURSIVE_COMPOSITE`、`DEPTH_EXCEEDED`、`EXPANSION_BUDGET_EXCEEDED`、`COST_CONFIRM_REQUIRED` | 拒绝时无内部步骤、无模型提交 |
 | 运行·结算 | `COMPOSITE_TIMEOUT`、`PARTIAL_BRANCH_FAILURE`、`COMPOSITE_*_UNCONFIRMED` | 后两类分别是有核验交付的部分完成和必须核对的回执不确定；不能以有摘要或有产物就认定整流完成 |
+| 实例升级 | `COMPOSITE_UPGRADE_ROLLED_BACK` | 仅满足 NF-11.5 严格原状态证明的显式存储拒绝；不能自动重试 |
 | 物理删除 | `CAPABILITY_IN_USE` | 有现存固定引用不得物理删除 |
 
 ---
@@ -371,7 +378,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 1. **契约正反例**：内部端口、动态快照、映射、注册 Schema、公开默认值、真实值、缺席、导出和生命周期（§6、NF-7.4）；`test/composite-manifest.test.ts`、`test/composite-public-boundary.test.ts`。验证画布、台账与 headless 交付一致，不能只比较 UI 成功字样。
 2. **组合与预算**：单节点、串联、广播、按序扇入（包括重复值及 `afterInternal` 左/中/右插入）、旧内嵌、固定引用、深层缺失/坏摘要、循环、边界等于/超过一、复用同版本不同输入。超预算及深层拒绝时断言内部步骤和模拟调用为零；合法图仍输出相同值。见 `test/node-flow-e2e-composition.test.ts`、`test/composite-budget-parity.test.ts`、`test/composite-input-plan.test.ts`。
 3. **调度与结算**：并发上限、独立分支、失败等待和取消、父子认领、失败后不发送未发任务、部分输出不越权投影、回执丢失取消/重入及检查点一次性。见 `test/composite-dispatch-regression.test.ts`、`test/composite-receipt-recovery.test.ts`、`test/composite-human-wait.test.ts`。
-4. **版本和恢复**：固定版本、发布规则与实例升级预检各用例，升级后旧值失效，并验证保存失败回滚、跨项目拆分中断重开和无重复。见 `test/composite-semver-access.test.ts`、`test/composite-upgrade.test.ts`、`test/composite-upgrade-dialog-rollback.test.ts`、`test/composite-unpack.test.ts`。
+4. **版本和恢复**：固定版本、发布规则与实例升级预检各用例，升级后旧值失效，并验证保存失败回滚、跨项目拆分中断重开和无重复。见 `test/composite-semver-access.test.ts`、`test/composite-upgrade.test.ts`、`test/composite-upgrade-dialog-rollback.test.ts`、`test/composite-unpack.test.ts`。单实例升级专项还须验证 `test/composite-projected-rebinding.test.ts`、`test/projected-save-slot.test.ts`、`test/composite-projected-save-count.test.ts`、`test/composite-public-boundary.test.ts`：真实保存拒绝时旧绑定/结果与用户 Undo/Redo 保持、成功只占一个升级撤销步，普通和跨帧净零升级各仅一次实际保存，独立标题编辑实际补发保存且重开内容正确；迟到、未确认回执、残留恢复/临时文件、主/备份或完整 SQLite 行/提交 token 变化一律保持不确定，不因测试夹具声称成功。对应 E2/V05/E5/V07 原生三入口与人工验收仍按原清单独立留证。
 5. 产品变更须通过 `npm run verify`、`guard:agent-parity`、`verify:logging`；纯文档复核运行 `npm run verify:specs`，另标引用的既有测试证据。替代供应商、真实 SQLite、服务 handler、跨进程客户端和实机装包的证据等级不可混用。
 
 ---
@@ -392,7 +399,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 |---|---|---|
 | 外部草稿保存强制携带 `expectedRevision` | NF-3.1a | 当前省略时允许覆盖保存草稿 |
 | 顶层、嵌套和外部入口的结构化坏引用错误一致 | NF-3.3a | 固定版均须拒绝坏引用；具体外部错误 envelope 尚不统一 |
-| 历史 v2 缺端口快照的跨入口兼容 | NF-4.4 | 隔离执行器识别，公开读/执行预检仍需对齐，不能开放错误快照 |
+| 历史 v2 缺端口快照的跨入口验收 | NF-4.4 | 共用固定证据与内存边界校验已接入；实际桌面按钮、CLI/MCP 传输层、真人等待全过程仍须分别取证，不当作全部入口已验收 |
 | 互斥/必选输入组的组合前置校验 | NF-6.8 | 单节点真实输入检查仍保留；组合侧不要把快照通过当作组级约束通过 |
 | 按公有端口补输入的细粒度 `waitingFor` | NF-9.2a | 内部人工等待已持久化、可查询与续跑；公有端口等待仍作为后续增强 |
 | `composite.get` 直接返回自动派生的 `cost / network` | NF-12.2 | `flowAgent.catalog` 已派生；单能力查询待对齐 |
@@ -404,3 +411,25 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 1. 先在当前打开的项目调用 `composite.planFromSelection`，传 `projectId/nodeIds/capabilityId/name/version`。它按 GUI 同一算法读取实时节点和连线（包括未保存编辑），返回 `ok/graphVersion/unsaved/candidates/issues/warnings`；`ok:true` 才有候选 `manifest`。可重新传入 `sources:[{nodeId,disposition:"expose-as-input"}]` 或 `exposePorts:["节点ID:端口ID"]`。此步**不保存、不发布，也不改变原画布**。
 2. 核对固定值、公开端口和警告后，以返回的 manifest 经 `composite.validate`、`composite.draft.save`、`composite.publish` 发布（草稿/节点库模板并不直接执行）。固定版本用 `composite.get` 读回。CLI 与 MCP core 的通用操作入口用相同 operationId 和输入。
 3. 工作台已经打开且启动完成才允许外部 `composite.execute/run.retry/run.resume` 发起工作；主界面/已最小化不影响调用，不必重新打开来源项目。仅后台监听、没有工作窗口或未就绪均不分配新运行或发出生成请求。客户端不负责偷偷启动工作台。原有计费确认、人工确认、已受理回执对账及结果等待沿用不变。
+
+### 固定公开输入：命名、等待恢复与版本演进
+新执行通过 `in-<公开输入 id>` 传值，不能把裸 ID 当作新协议。首次冻结的输入记录不可覆盖；新记录明确区分采用实例端口命名的值表、已记录的空表和无记录。恢复仅以运行时固定的能力 ID、版本及校验过的清单解释旧键。无歧义裸键和标准键可规范化；重复、歧义、未知、损坏一律在桌面派发前拒绝。旧缺失快照仅对确实没有公开输入的固定定义可视作空；明确空快照恢复时绝不读取后来在画布上补的线。媒体 ID 重新核对当前资产类型，不信任原路径。
+
+合法类型且匹配 Schema 的默认值才免除调用方补料。若原先有默认值的必填输入现须用户接线，必须提升主版本；同主版本拒绝时，历史版本、草稿、摘要、最新版本均不写。发布必须使用完整可验证的旧基线，缺失或损坏不按新建处理。显式启用 includeInputContracts 的升级预检返回默认变化性质与目标资格，但不返回默认正文；未发布候选仅可分析，不能应用。
+
+固定契约的输入组按“调用路径 / 内部实例 / 组名”计数，不在整图汇总。内部可选输出尚未产生时保持待定；不得以节点的 MIME 预览或一个潜在输出代替实际消费值。仅在能真实消费该值的来源上计数，已知冲突在模型或媒体派发前停。快照仍按 v1 严格 DTO 保存，动态端口由固定契约及实例配置解析；给旧客户端的目录回执不新增字段，新的节点代理显式请求 `node.type.get(includeInputContracts=true)` 才读取组声明。备注：完整 GUI/CLI/MCP 与历史缺端口样本按入口独立验收，不以契约单测替代。
+
+升级保存发生并发修改时，不得以撤销整张画布覆盖其他修改。未发生并发修改可撤至本次标记；有其他修改仅逆转仍由本次升级持有的绑定字段，保留其他节点及用户新改名。若绑定又被切换、运行或删除，则报告冲突，不自动覆盖新拥有者。
+
+同一批公开端口从可组合输入变为互斥时，以旧版能接受的调用组合判断破坏性，而不是只比对字段。嵌套节点通过固定版本逐实例投影到外层别名，不能把同名组跨实例合并。若旧调用被收窄，在同主版本拒绝发布；主版本发布后，升级实例还要按当前连线核对，不能把版本发布成功当作实例必然可升级。等待内部上游的值不是已经存在的来源。
+
+默认值分类不能放宽 NF-11 已有约束：**新增必填口，即使有合法默认，仍要求 major 且阻断已有实例升级**；已有口仅切换必填标志按原规则报告影响，但不等同于“原必填口的默认被删除”，后者若无连线需阻断。是否可运行仍须按实参检查。
+
+不能消费的目标默认值标为 `INPUT_DEFAULT_INVALID` 并定位到输入，拒绝发布和应用。非法值不是“默认已删除”，升级预检不得将它列入 `defaultChanged: removed`，也不返回非法值正文。历史 `major.minor.0` 可按固定版读取；不可伪装成本次新发布版本。
+
+固定子版本可多次调用。若某个调用的已知输入违反固定契约，首步前拒绝；提示和台账必须包含调用实例链及失败节点的稳定标识（例如 `graph.nodes.other.first`）。不使用显示名或输入正文定位。
+
+### 付费 AI 子步骤的恢复边界
+循环体、组合及循环内组合不得因断流/503/回执丢失或完整但不合格的 JSON 重启整项。检查点同时保留已完成、已知失败与远端结果未知。恢复按原任务和项目读取；同一执行键换业务意图必须拒绝。不能把已读到的 delta、工具事件甚至错误文案作为可免费补发的凭证。循环中生图节点的 TASK_RECOVERABLE 只标记具体未完成节点；显式续跑须核对原循环项、体指纹和已完成步骤，并在共享图片网关启用原单取回限定。主进程只允许项目、节点、模型、供应商连接、请求参数和稳定分项身份都匹配的持久回执取回；缺少回执、未受理未知、来源漂移及不支持原任务查询的驱动均拒绝，不降级为新 POST。同一循环项的同一生图节点逐张提交时，只有连续的已确认前缀及下一张的原任务回执可进入显式恢复；已入库图片直接读取，受理中的图片仅向原任务号查询。未知提交或其他付费步骤不得冒充前缀。返回载荷中可选结果若明确声明了不同 task_id/taskId，拒绝入库并保留原任务；图片自身的 id 不作为任务号。对远端明确失败的原单仍不重新提交或推断退款。见 `PI_AGENT_NODE_SPEC.md` 的独立节点二次授权边界。
+
+恢复原运行时，隔离编辑器可能重建内部节点和虚拟输入的 ID；不得以新 ID 导致的指纹差异误报历史结果过期，也不得无条件把旧结果变成当前结果。对仍有内部边或公开输出消费的原已完成指纹受控节点，核对当前执行代的原步终态与持久化 checkpoint，保持固定版及原输入快照。按当前真实输入包的端口、顺序、来源端口、值和配置回构旧源 ID 指纹；全等才更新临时编辑器的输入指纹。旧值、数量、配置、边界或原回执不可确认，拒绝复用且不重放原步骤。该校验不改旧检查点及普通画布的结果权威规则。

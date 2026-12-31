@@ -3,6 +3,7 @@ import { TopbarIconButton } from '../components/TopbarIconButton'
 import { useEffect, useState } from 'react'
 import { useEditorStore } from '../stores/editor'
 import { Icon } from '../components/Icon'
+import { applyCanvasDocumentHistory } from './history'
 
 export function CanvasTopHistory(): React.JSX.Element {
   const editor = useEditorStore((state) => state.editor)
@@ -35,7 +36,7 @@ export function CanvasTopHistory(): React.JSX.Element {
         aria-keyshortcuts="Control+Z Meta+Z"
         tooltipLabel="撤销（Ctrl+Z）"
         disabled={!canUndo}
-        onClick={() => editor?.undo()}
+        onClick={() => editor && applyCanvasDocumentHistory(editor, 'undo')}
       >
         <Icon name="undo" size={16} />
       </TopbarIconButton>
@@ -45,7 +46,7 @@ export function CanvasTopHistory(): React.JSX.Element {
         aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z Meta+Y"
         tooltipLabel="重做（Ctrl+Shift+Z 或 Ctrl+Y）"
         disabled={!canRedo}
-        onClick={() => editor?.redo()}
+        onClick={() => editor && applyCanvasDocumentHistory(editor, 'redo')}
       >
         <Icon name="redo" size={16} />
       </TopbarIconButton>

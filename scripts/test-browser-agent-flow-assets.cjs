@@ -15,7 +15,12 @@ const fs = require('node:fs')
       let ordinal = 0, dropReceipt = false
       window.__assetUiFixture = { versions, submissions, dropNext: () => { dropReceipt = true } }
       window.api.listFlowAssets = async () => ({ ok: true, data: [...versions.values()].reverse().map(({ value, ...summary }) => { void value; return summary }) })
-      window.api.readFlowAsset = async ({ versionId }) => ({ ok: true, data: versions.get(versionId) })
+      window.api.readFlowAsset = async ({ projectId, versionId }) => {
+        const version = versions.get(versionId)
+        return version && version.projectId === projectId
+          ? { ok: true, data: version }
+          : { ok: false, error: { code: 'NOT_FOUND', message: '版本不存在' } }
+      }
       window.api.submitFlowAsset = async (input) => {
         if (submissions.has(input.submissionId)) return { ok: true, data: submissions.get(input.submissionId) }
         const file = (await window.api.openProject(input.projectId)).data
@@ -109,13 +114,30 @@ const fs = require('node:fs')
     }, { draftId, pinnedId: evidence.pinnedId })
     assert.equal(copied.draft['out-text'].text, '材料 v3'); assert.deepEqual(copied.fixed, evidence.first); assert.equal(copied.pinned, false)
     await page.evaluate(async () => { (await import('/src/stores/editor.ts')).useEditorStore.getState().editor.zoomToFit({ animation: { duration: 0 } }) })
-    const jsonId = await page.evaluate(async () => {
+    const jsonVersion = { projectId: 'demo', ordinal: 1, graphVersion: 1, createdAt: Date.now(),
+      digest: 'ui-json', ref: { assetId: 'ui-json', versionId: 'ui-json-v1', sourceNodeId: 'shape:asset-source', sourcePortId: 'out-json' },
+      value: { kind: 'json', data: { zero: 0, flag: false } } }
+    // A canvas snapshot is not proof of an owned asset. First exercise a missing version;
+    // only a new placement backed by the project-local store can render an editable copy.
+    const missingId = await page.evaluate(async (version) => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       const { placeFlowAsset } = await import('/src/canvas/flow-asset-actions.ts')
-      const id = placeFlowAsset(editor, { projectId: 'demo', ordinal: 1, graphVersion: 1, createdAt: Date.now(), digest: 'ui-json', ref: { assetId: 'ui-json', versionId: 'ui-json-v1', sourceNodeId: 'shape:asset-source', sourcePortId: 'out-json' }, value: { kind: 'json', data: { zero: 0, flag: false } } }, 'shape:asset-source')
+      const id = placeFlowAsset(editor, version, 'shape:asset-source')
       editor.centerOnPoint(editor.getShapePageBounds(id).center, { animation: { duration: 0 } })
       return id
-    })
+    }, jsonVersion)
+    const missing = page.locator(`[data-node-id="${missingId}"]`)
+    await missing.getByText('固定版本不可用', { exact: true }).waitFor()
+    assert.equal(await missing.getByRole('button', { name: '创建可编辑副本', exact: true }).count(), 0)
+    const jsonId = await page.evaluate(async ({ oldId, version }) => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      const { placeFlowAsset } = await import('/src/canvas/flow-asset-actions.ts')
+      editor.deleteShapes([oldId])
+      window.__assetUiFixture.versions.set(version.ref.versionId, version)
+      const id = placeFlowAsset(editor, version, 'shape:asset-source')
+      editor.centerOnPoint(editor.getShapePageBounds(id).center, { animation: { duration: 0 } })
+      return id
+    }, { oldId: missingId, version: jsonVersion })
     const jsonAsset = page.locator(`[data-node-id="${jsonId}"]`)
     assert.match(await jsonAsset.locator('.fixed-flow-asset-body .node-text-body').innerText(), /"flag": false/)
     await jsonAsset.getByRole('button', { name: '创建可编辑副本', exact: true }).click()

@@ -111,3 +111,23 @@ it('hands the adopted version to the next human, never the unselected fields or 
   expect(completed.outputs['out-text']).toEqual(v2)
   expect(f.requests).toHaveLength(2)
 }, 20000)
+
+it('F13 a required human-recipient field missing from the card opens no receiving task, tool or model request', async () => {
+  const graph = structuredClone(example)
+  graph.nodes = graph.nodes.filter((n) => ['brief','handoff'].includes(n.nodeId))
+  const receiver=graph.nodes.find(n=>n.nodeId==='handoff')!
+  const selector=receiver.scopedInputs!.selectors[0]
+  Object.assign(selector,{sourceStageKey:'brief',sourcePortId:'out-json',path:'proposal',as:'text',
+    consumer:{kind:'human',nodeId:'handoff',targetPortId:'in-json'}})
+  graph.edges=[{from:{nodeId:'brief',portId:'out-json'},to:{nodeId:'handoff',portId:'in-json'}}]
+  const f=await mount(graph)
+  const pending=await f.start()
+  expect(pending.task.state).toBe('waiting')
+  submit(f,'brief',{kind:'json',data:{privateNote:'unshared'}})
+  const response=await f.advance(pending.task).then(r=>r.task.code, (err:{code:string})=>err.code)
+  expect(response).toBe('AGENT_EFFECTIVE_INPUT_BLOCKED')
+  expect(f.requests).toHaveLength(0)
+  expect(f.observed.filter(c=>c.grant.command.targetNodeId===shapeId('handoff'))).toHaveLength(0)
+  expect(f.card(shapeId('handoff')).meta.humanTask).toBeUndefined()
+  expect(f.card(shapeId('handoff')).meta.humanTaskView).toBeUndefined()
+})

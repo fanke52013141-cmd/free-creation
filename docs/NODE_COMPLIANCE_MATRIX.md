@@ -1,9 +1,10 @@
 # 节点合规矩阵
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 14b91caf
-> verification-evidence: [节点与节点流协议复核](./NODE_PROTOCOL_REVIEW_2026_12_14.md)
+> last-verified: 2026-12-29
+> verification-scope: 当前注册契约和合规矩阵：可建/退役行、实际数量和端口文档门禁；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
 > 早期审计基线：`f519ac3` · 2026-08-31。详细审计、连线关系和参考项目差异见 [NODE_PROTOCOL_AUDIT_2026_08_31.md](./NODE_PROTOCOL_AUDIT_2026_08_31.md)。
 
 本表是节点契约索引。受 `test/compliance-matrix-doc.test.ts` 断言约束的常规开发注册口径：**34 个可创建节点**。新增或退役时由注册表校验此索引，不用表格行数代替运行时枚举，也不等同发布版、已配置模型或 Agent 可调度清单。`composite` 是内部固定版本载体，不是旧节点；在下方的兼容分类表单列，不能直接在新增节点菜单创建。结论“通过”仅表示表内契约核对，不宣称所有运行路径或供应商都已验收。

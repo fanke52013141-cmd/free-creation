@@ -159,6 +159,11 @@ function fixture() {
   }
   const api = {
     openProject: vi.fn(async () => ({ ok: true, data: file() })),
+    readFlowAsset: vi.fn(async ({ projectId, versionId }: { projectId: string; versionId: string }) =>
+      projectId === meta.id && versionId === ref.versionId
+        ? { ok: true, data: grant.inputs[0].versions[0] }
+        : { ok: false, error: { code: 'ASSET_VERSION_MISSING' } }
+    ),
     prepareFlowCommand: vi.fn(async () =>
       receipt.state === 'pending'
         ? { ok: true, data: { state: 'ready', grant } }
@@ -269,6 +274,7 @@ describe('manual/Agent command shared executor parity', () => {
     const record = structuredClone(f.target.meta.nodeRun)
     const value = f.target.meta.nodeResult
     const result = await runFlowNodeCommand(f.editor, 'project-a', [], f.command)
+    expect(f.api.readFlowAsset).toHaveBeenCalledWith({ projectId: 'project-a', versionId: 'version-a' })
     expect(manual.status).toBe('done')
     expect(result.state).toBe('committed')
     expect(f.target.meta.nodeResult).toBe(value)

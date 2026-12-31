@@ -1,4 +1,6 @@
-import type { CompositeManifest } from './manifest'
+import { stableStringify, type CompositeManifest } from './manifest'
+import { narrowedExclusiveGroups } from './group-impact'
+import { compositeDefaultInputValue } from './public-values'
 
 export interface CompositeConnectedPort {
   dir: 'in' | 'out'
@@ -37,6 +39,8 @@ export interface CompositeUpgradeImpact {
   addedOutputs: string[]
   removedOutputs: string[]
   typeChanged: Array<{ portId: string; from: string; to: string }>
+  narrowedGroups: Array<{nodeId:string;portIds:string[]}>
+  defaultChanged: Array<{portId:string; change:'added'|'removed'|'changed'; callerMustProvide:boolean; connections:Array<{edgeId?:string;nodeId?:string}>}>
   requiredChanged: CompositePortRequirementChange[]
   schemaChanged: CompositePortSchemaChange[]
   cardinalityChanged: CompositePortCardinalityChange[]
@@ -115,7 +119,8 @@ function collectPorts(manifest: CompositeManifest): Map<string, PortShape> {
 export function planCompositeUpgrade(
   previous: CompositeManifest,
   next: CompositeManifest,
-  connected: readonly CompositeConnectedPort[]
+  connected: readonly CompositeConnectedPort[],
+  lookup?: (id: string, version: string) => CompositeManifest | null
 ): CompositeUpgradePlan {
   const before = collectPorts(previous)
   const after = collectPorts(next)
@@ -128,6 +133,8 @@ export function planCompositeUpgrade(
     addedOutputs: next.outputs.map((output) => `out-${output.id}`).filter((id) => !before.has(portKey('out', id))),
     removedOutputs: previous.outputs.map((output) => `out-${output.id}`).filter((id) => !after.has(portKey('out', id))),
     typeChanged: [],
+    narrowedGroups: [],
+    defaultChanged: [],
     requiredChanged: [],
     schemaChanged: [],
     cardinalityChanged: [],
@@ -135,8 +142,32 @@ export function planCompositeUpgrade(
     breaking: []
   }
 
+  for (const group of narrowedExclusiveGroups(previous, next, lookup)) {
+    const portIds = [...new Set(group.roots)].sort()
+    impact.narrowedGroups.push({nodeId: group.nodeId, portIds})
+    const links = connected.filter(link=>link.dir === 'in' && portIds.includes(link.portId))
+    const supplied = group.roots.reduce((sum,id)=>sum + links.filter(link=>link.portId === id).length, 0)
+    if (supplied === 0 && !group.alternative)
+      impact.breaking.push({portId:portIds[0]!,nodeId:group.nodeId,reason:'新版本要求互斥输入组恰有一个来源，当前没有来源'})
+    if (supplied > 1) for (const link of links)
+      impact.breaking.push({portId:link.portId,edgeId:link.edgeId,nodeId:link.nodeId,reason:'新版本要求这些已连接端口恰有一个来源'})
+  }
+
   for (const input of next.inputs) {
     const portId = `in-${input.id}`
+    const prior = previous.inputs.find(({id}) => id === input.id)
+    const oldDefault = prior ? compositeDefaultInputValue(prior) : null
+    const newDefault = compositeDefaultInputValue(input)
+    const invalidDefault = input.defaultValue !== undefined && !newDefault
+    if (invalidDefault)
+      impact.breaking.push({portId,reason:'目标版本默认值不符合固定端口契约'})
+    if (prior && !invalidDefault && stableStringify(oldDefault) !== stableStringify(newDefault))
+      impact.defaultChanged.push({portId,change:!oldDefault ? 'added' : !newDefault ? 'removed' : 'changed',callerMustProvide:input.required && !newDefault,
+        connections:connectedTo(connected,'in',portId).map(({edgeId,nodeId}) => ({...(edgeId?{edgeId}:{}),...(nodeId?{nodeId}:{})}))})
+    // NF-11.3: only loss of an existing required input's effective default creates this
+    // new instance condition. A flag-only change is recorded separately below.
+    if (prior?.required && input.required && !invalidDefault && oldDefault !== null && !newDefault && !connectedTo(connected, 'in', portId).length)
+      impact.breaking.push({portId,reason:'已有实例缺少目标版本现在要求的输入'})
     if (!before.has(portKey('in', portId)) && input.required) {
       impact.addedRequiredInputs.push(portId)
       impact.breaking.push({

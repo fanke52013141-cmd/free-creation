@@ -2,10 +2,16 @@
 // 会话/消息操作矩阵（与 GUI 同一 chat-data 函数）。发送经 node.execute（需要
 // 真实模型），其外部协议已在 run-access 测试覆盖。
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { execFile, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { rethrowNativeListenFailure } from './helpers/native-ipc-diagnostic'
+import { startLocalAccessServer, type LocalAccessServer } from '../src/main/agent-access/server'
 import type { CanvasNode } from '../src/shared/types'
 import { closeDb, getDataDir } from '../src/main/store/db'
 import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
@@ -367,4 +373,115 @@ describe('chat.patch after removing fixed output', () => {
     const next = planChatPatch(text, [{action:'chat.session.delete', sessionId:'conv-1'}])
     expect(next.ok).toBe(true)
   })
+})
+
+describe('O06 typed chat.patch / read parity', () => {
+  const target = {action:'chat.output.freeze' as const,sessionId:'conv-1',index:1,expectedUpdatedAt:2,expectedVersion:null}
+  it('freezes via the service, returns metadata separately from message bodies and rejects stale or forged replacements', async () => {
+    expect(ChatPatchOpsSchema.safeParse([{...target,content:'替代回复'}]).success).toBe(false)
+    expect(planChatPatch(SEED_CHAT,[{action:'chat.message.edit',index:1,content:'伪造'}])).toMatchObject({ok:false,issue:{code:'MESSAGE_INDEX_INVALID'}})
+    const p=createProject('O06 测试'), nodeId='shape:chat1'
+    let text=JSON.stringify({...JSON.parse(SEED_CHAT),modelKey:'chosen-in-text'})
+    const save=()=>saveProject({id:p.id,graph:{nodes:[chatNode('chat1',text)],edges:[],groups:[]}})
+    save();active=p.id
+    service=new LocalAccessService({instanceId:randomUUID(),appVersion:'test',exportDirectory:join(getDataDir(),'agent-exports'),activeProjectId:()=>active,
+      desktop:{ask:async()=>{throw new Error('UNEXPECTED_APPROVAL')},run:async(request,commit)=>{
+        const op=request.ops?.[0];if(!op||op.action!=='chat.patch')throw new Error('Expected chat.patch')
+        const planned=planChatPatch(text,op.ops);if(!planned.ok)throw new Error(planned.issue.code)
+        commit?.(openProject(p.id)!.meta.graphVersion)
+        text=planned.nextText;save();return {graphVersion:openProject(p.id)!.meta.graphVersion}
+      }}})
+    const patch=async (ops:unknown[])=>call('graph.patch',{projectId:p.id,expectedGraphVersion:openProject(p.id)!.meta.graphVersion,
+      ops:[{action:'chat.patch',nodeId,ops}]},key())
+    expect((await patch([target])).status).toBe('completed')
+    const versionId=JSON.parse(text).conversations[0].outputPolicy.versionId
+    const read=await call('chat.read',{projectId:p.id,nodeId})
+    expect(read.data).toMatchObject({modelKey:'chosen-in-text',conversations:[{outputPolicy:{sessionId:'conv-1',mode:'frozen',versionId,index:1}}]})
+    expect(JSON.stringify(read.data)).not.toContain('你好！有什么可以帮你')
+    const body=await call('chat.messages',{projectId:p.id,nodeId,sessionId:'conv-1',offset:1,limit:1})
+    expect(body.data).toMatchObject({outputPolicy:{content:'你好！有什么可以帮你？',versionId,index:1},messages:[{content:'你好！有什么可以帮你？'}]})
+    expect(planChatPatch(text,[target])).toMatchObject({ok:false,issue:{code:'CHAT_OUTPUT_STALE_OR_UNAVAILABLE'}})
+    expect(planChatPatch(text,[{action:'chat.session.delete',sessionId:'conv-1'}])).toMatchObject({ok:false,issue:{code:'CHAT_OUTPUT_IN_USE'}})
+    expect((await patch([{action:'chat.output.auto',sessionId:'conv-1',expectedVersion:versionId}])).status).toBe('completed')
+    expect(JSON.parse(text).conversations[0].outputPolicy).toMatchObject({mode:'auto'})
+    expect((await call('chat.messages',{projectId:p.id,nodeId,sessionId:'ghost',offset:0,limit:1})).error?.code).toBe('NOT_FOUND')
+  })
+  it('does not copy documents, summary or frozen output into a second session',async()=>{
+    const raw=JSON.parse(SEED_CHAT);raw.conversations[0].documents=[{name:'private',content:'doc-a'}];raw.conversations[0].summary='summary-a'
+    const next=planChatPatch(JSON.stringify(raw),[target,{action:'chat.session.create'}]);if(!next.ok)throw new Error(next.issue.code)
+    const saved=JSON.parse(next.nextText), original=saved.conversations[0]
+    expect(saved).toMatchObject({documents:[],summary:'',messages:[]})
+    const p=createProject('O06 切换会话');saveProject({id:p.id,graph:{nodes:[chatNode('chat1',next.nextText)],edges:[],groups:[]}})
+    const body=await call('chat.messages',{projectId:p.id,nodeId:'shape:chat1',offset:0,limit:1})
+    expect(body.data).toMatchObject({messages:[]});expect(body.data).not.toHaveProperty('outputPolicy')
+    const thaw={action:'chat.output.auto' as const,sessionId:original.id,expectedVersion:original.outputPolicy.versionId}
+    expect(planChatPatch(next.nextText,[thaw]).ok).toBe(false)
+    const removed=planChatPatch(next.nextText,[{action:'chat.session.select',sessionId:original.id},thaw,{action:'chat.session.delete',sessionId:original.id}])
+    expect(removed.ok && JSON.parse(removed.nextText)).toMatchObject({documents:[],summary:'',messages:[]})
+  })
+})
+
+it('O06 actual CLI + MCP stdio share the local server and persisted output selection', async () => {
+  const p=createProject('O06 local transport'), nodeId='shape:chat1';active=p.id
+  let text=SEED_CHAT
+  const save=()=>saveProject({id:p.id,graph:{nodes:[chatNode('chat1',text)],edges:[],groups:[]}})
+  save()
+  const base=resolve('qa/verification');mkdirSync(base,{recursive:true})
+  const bin=mkdtempSync(join(base,'cli-')), env={...process.env,ELECTRON_RUN_AS_NODE:'1'}
+  const client=new Client({name:'o06-acceptance',version:'1'},{capabilities:{}})
+  if(resolve(bin,'..')!==base || !/^cli-[a-zA-Z0-9]{6}$/.test(basename(bin)))throw new Error('ISOLATION_BOUNDARY')
+  let server: LocalAccessServer | undefined
+  try {
+    server=await startLocalAccessServer({dataDirectory:directory,appVersion:'test',activeProjectId:()=>active,
+    desktop:{ask:async()=>{throw new Error('UNEXPECTED_APPROVAL')},run:async(request,commit)=>{
+      const op=request.ops?.[0];if(op?.action!=='chat.patch')throw new Error('EXPECTED_CHAT_PATCH')
+      const planned=planChatPatch(text,op.ops);if(!planned.ok)throw new Error(planned.issue.code)
+      commit?.(openProject(p.id)!.meta.graphVersion);text=planned.nextText;save()
+      return {graphVersion:openProject(p.id)!.meta.graphVersion}
+    }}}).catch(error=>rethrowNativeListenFailure(error,directory))
+    expect(spawnSync(process.execPath,['scripts/build-test-cli.mjs',basename(bin)],{env,timeout:60000}).status).toBe(0)
+    const cliPath=join(bin,'local-agent.js'), file=join(directory,'input.json')
+    const cli=async(args:string[],input:unknown,write=false)=>{
+      writeFileSync(file,JSON.stringify({input,...(write?{idempotencyKey:key()}:{})}))
+      const {stdout}=await promisify(execFile)(process.execPath,[cliPath,...args,'--data-dir',directory,'--input-file',file],{env,timeout:25000})
+      return JSON.parse(stdout)
+    }
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[cliPath,'mcp','serve','--profile','full','--data-dir',directory],
+      env:Object.fromEntries(Object.entries(env).filter((e):e is [string,string]=>e[1]!==undefined)),stderr:'pipe'}))
+    const graph=(ops:unknown[])=>({projectId:p.id,expectedGraphVersion:openProject(p.id)!.meta.graphVersion,ops:[{action:'chat.patch',nodeId,ops}]})
+    const frozen=await cli(['graph','patch'],graph([{action:'chat.output.freeze',sessionId:'conv-1',index:1,expectedUpdatedAt:2,expectedVersion:null}]),true)
+    expect(frozen.status).toBe('completed')
+    const directoryRead=await cli(['chat','read'],{projectId:p.id,nodeId})
+    const versionId=directoryRead.data.conversations[0].outputPolicy.versionId
+    expect(JSON.stringify(directoryRead)).not.toContain('你好！有什么可以帮你')
+    const msg=await client.callTool({name:'chat_messages',arguments:{input:{projectId:p.id,nodeId,sessionId:'conv-1',offset:0,limit:10}}})
+    expect(msg.structuredContent).toMatchObject({data:{outputPolicy:{mode:'frozen',content:'你好！有什么可以帮你？',versionId}}})
+    const restore=await client.callTool({name:'graph_patch',arguments:{input:graph([{action:'chat.output.auto',sessionId:'conv-1',expectedVersion:versionId}]),idempotencyKey:key()}})
+    expect(restore.structuredContent).toMatchObject({status:'completed'})
+    const after=await cli(['chat','messages'],{projectId:p.id,nodeId,sessionId:'conv-1',offset:0,limit:10})
+    expect(after.data.outputPolicy.mode).toBe('auto')
+    expect(after.data.outputPolicy).not.toHaveProperty('content')
+    expect(after.data.outputPolicy.versionId).not.toBe(versionId)
+  } finally {
+    await client.close();server?.close()
+    rmSync(bin,{recursive:true,force:true})
+  }
+},100_000)
+
+it('generic direct and proposed graph edits keep persisted chat history and output authority', async()=>{
+  const p=createProject('O06 隔离编辑');active=p.id
+  const nodeId='shape:chat1', plan=planChatPatch(SEED_CHAT,[{action:'chat.output.freeze',sessionId:'conv-1',index:1,expectedUpdatedAt:2,expectedVersion:null}])
+  if(!plan.ok)throw new Error(plan.issue.code)
+  saveProject({id:p.id,graph:{nodes:[chatNode('chat1',plan.nextText)],edges:[],groups:[]}})
+  let desktopCalls=0
+  service=new LocalAccessService({instanceId:randomUUID(),appVersion:'test',exportDirectory:join(getDataDir(),'agent-exports'),activeProjectId:()=>active,
+    desktop:{ask:async()=>{throw new Error('UNEXPECTED_APPROVAL')},run:async()=>{desktopCalls++;throw new Error('UNEXPECTED_HOST_CALL')}}})
+  const graphVersion=openProject(p.id)!.meta.graphVersion
+  for(const operation of ['graph.patch','graph.patch.propose']){
+    const result=await call(operation,{projectId:p.id,expectedGraphVersion:graphVersion,ops:[{action:'node.update',nodeId,text:''}]},key())
+    expect(result.error?.code).toBe('INVALID_INPUT')
+    expect(openProject(p.id)!.meta.graphVersion).toBe(graphVersion)
+    expect(openProject(p.id)!.nodes[0]?.content.text).toBe(plan.nextText)
+  }
+  expect(desktopCalls).toBe(0)
 })

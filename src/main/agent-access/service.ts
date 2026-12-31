@@ -1,3 +1,7 @@
+import { isStageWorkspaceEnabled } from '../agent-flow/stage-workspace-host'
+import {stageActionFor} from '../../shared/agent-flow/workspace-transport'
+import {callExternalStage,publicStageReceipt} from './stage-workspace-ops'
+import { FlowAssetStore } from '../agent-flow/asset-store'
 import { FlowSkillStore } from '../agent-flow/skill-store'
 import { accessSkillAgent, chatNodeAgent, installAccessSkill, skillSummary } from './skills'
 import { saveWorkflowTemplate } from '../store/workspace-state.repo'
@@ -126,7 +130,6 @@ import {
   requestExternalRunCancel
 } from './runs'
 import {
-  buildProjectionShape,
   canvasPlanDto,
   DETERMINISTIC_OUTPUT_SOURCES
 } from '../../shared/agent-access/run-ops'
@@ -267,7 +270,7 @@ export class LocalAccessService {
     recoverAbandonedPublishRequests()
   }
 
-  async dispatch(raw: unknown): Promise<AccessResponse> {
+  async dispatch(raw: unknown,receiptActorScope?:string): Promise<AccessResponse> {
     const parsed = AccessRequestSchema.safeParse(raw)
     const base: AccessResponse = {
       apiVersion: 1,
@@ -291,6 +294,7 @@ export class LocalAccessService {
     let started = false
     let ownsMutation = false
     let mutationLock: string | undefined
+    let workspaceEpoch:string|undefined
     let metadataCommitted = false
     let externalTaskId: string | undefined
     // Bind the operation receipt and reservation before a renderer can produce any effect.
@@ -370,6 +374,7 @@ export class LocalAccessService {
       if (!Object.hasOwn(ACCESS_OPERATIONS, request.operationId))
         throw new AccessFailure('UNSUPPORTED_OPERATION', 'validate')
       const operationId = request.operationId as AccessOperationId
+      const workspace=stageActionFor(operationId)
       const spec = operationSpec(operationId)
       if (request.operationVersion !== (spec.operationVersion ?? 1))
         throw new AccessFailure('UNSUPPORTED_OPERATION_VERSION', 'validate')
@@ -384,6 +389,20 @@ export class LocalAccessService {
           `${path}: ${issue?.message ?? 'invalid'}`.slice(0, 200)
         )
       }
+      // Check the target before any persisted idempotency replay, including exact
+      // duplicates after the user switched canvases. No new package grants consent.
+      if(operationId==='flowMethod.importPreview' || (operationId==='flowAgent.run' && (checked.data as {methodVersion?:unknown}).methodVersion)){
+        const projectId=(checked.data as {projectId:string}).projectId
+        if(projectId!==this.options.activeProjectId())throw new AccessFailure('FLOW_PROJECT_INACTIVE','authorization')
+        if(!isStageWorkspaceEnabled(getDb(),projectId))throw new AccessFailure('WORKSPACE_DISABLED','authorization')
+      }
+      const planIntent = operationId === 'flowPlan.suggest'
+      if(workspace || planIntent){
+        if(!receiptActorScope)throw new AccessFailure('ACTOR_SCOPE_REQUIRED','authorization')
+        if((checked.data as {projectId:string}).projectId!==this.options.activeProjectId())throw new AccessFailure('ACTIVE_PROJECT_REQUIRED','authorization')
+        // Cached plan receipts cannot bypass a disabled project feature. Read/discard use their ordinary routes.
+        if(planIntent&&!isStageWorkspaceEnabled(getDb(),(checked.data as {projectId:string}).projectId))throw new AccessFailure('WORKSPACE_DISABLED','authorization')
+      }
       if (spec.effect !== 'read') {
         key = request.idempotencyKey
         if (!key) throw new AccessFailure('IDEMPOTENCY_REQUIRED', 'validate')
@@ -392,8 +411,14 @@ export class LocalAccessService {
         if (issued > Date.now() + 300000) throw new AccessFailure('INVALID_INPUT', 'validate')
         if (issued < Date.now() - ACCESS_KEY_TTL_MS)
           throw new AccessFailure('IDEMPOTENCY_EXPIRED', 'validate')
+        const scoped=checked.data as {projectId?:string;action?:string}
+        const continuation=operationId==='flowAgent.run'&&scoped.action==='continue'
+        if(continuation&&scoped.projectId!==this.options.activeProjectId())throw new AccessFailure('ACTIVE_PROJECT_REQUIRED','authorization')
+        if(continuation&&!receiptActorScope)throw new AccessFailure('ACTOR_SCOPE_REQUIRED','authorization')
+        const clientScope=request.clientId==='cli'||!request.clientId?'cli':'mcp'
         const intent = createHmac('sha256', this.hmacKey)
-          .update(JSON.stringify({ operationId, version: spec.operationVersion ?? 1, input: checked.data }))
+          .update(JSON.stringify({ operationId, version: spec.operationVersion ?? 1, input: checked.data,
+            ...((continuation||workspace||planIntent)?{receiptActorScope,clientScope}:{}) }))
           .digest('hex')
         const old = getDb()
           .prepare(
@@ -405,6 +430,43 @@ export class LocalAccessService {
             throw new AccessFailure('IDEMPOTENCY_CONFLICT', 'admission')
           const result = JSON.parse(old.receipt_json) as AccessResponse
           result.requestId = request.requestId
+          if(workspace&&old.status==='completed'){
+            diagnostic('started');started=true
+            const archived=result.data as {receipt?:unknown;epoch?:string}|null
+            result.data=await callExternalStage(workspace,checked.data as Record<string,unknown>,receiptActorScope,request.clientId,key,{receipt:archived?.receipt,epoch:archived?.epoch})
+            operationResponseSchema(operationId).parse(result)
+            diagnostic('completed')
+            return result
+          }
+          if(operationId==='flowMethod.importPreview' && old.status==='completed') {
+            const projectId=(checked.data as {projectId:string}).projectId
+            const archived=result.data as {preview?:{buildId?:unknown}} | null
+            const buildId=archived?.preview?.buildId
+            if(typeof buildId!=='string')throw new AccessFailure('NOT_FOUND','reconcile')
+            // An idempotency receipt does not resurrect a discarded or missing
+            // method proposal. Observe the current, project-scoped graph view;
+            // never rebuild it or reuse any past approval.
+            const view=await runFlowAgentOperation('flowGraph.preview',{projectId,buildId},{
+              activeProjectId:this.options.activeProjectId,diagnostics:{requestId:request.requestId,traceId:base.traceId,spanId}
+            }) as {projectId:string;preview:{buildId:string}|null}
+            if(view.projectId!==projectId || !view.preview || view.preview.buildId!==buildId)
+              throw new AccessFailure('NOT_FOUND','reconcile')
+            result.data=view
+            operationResponseSchema(operationId).parse(result)
+          }
+          if(planIntent && old.status==='completed' && result.data && typeof result.data==='object' && 'buildId' in result.data) {
+            // Never answer an old request with fresh confirmation authority, and never
+            // re-create a missing preview merely to satisfy a replay.
+            const projectId=(checked.data as {projectId:string}).projectId
+            const view=await runFlowAgentOperation('flowGraph.preview',{projectId,buildId:result.data.buildId},{
+              activeProjectId:this.options.activeProjectId,diagnostics:{requestId:request.requestId,traceId:base.traceId,spanId}
+            }) as {preview:{state:string}|null}
+            if(!view.preview)throw new AccessFailure('NOT_FOUND','reconcile')
+            result.data={...result.data,state:view.preview.state}
+            operationResponseSchema(operationId).parse(result)
+          }
+          if(continuation&&old.status==='completed'&&result.data&&typeof result.data==='object')
+            result.data={...result.data,historicalReplay:true}
           if (old.status !== 'completed' && old.status !== 'failed') {
             result.status = 'unknown'
             result.error = {
@@ -430,7 +492,9 @@ export class LocalAccessService {
       started = true
       const input = checked.data as Record<string, unknown>
       const id = input.projectId as string | undefined
-      if (spec.effect !== 'read') {
+      // Stage workspace transactions have per-branch CAS/leases. No formal graph or scheduler
+      // mutation occurs; a running business node must not prevent saving or revoking a draft.
+      if (spec.effect !== 'read'&&!workspace) {
         mutationLock =
           id && operationId === 'project.generationConcurrency.set'
             ? `generation-concurrency:${id}`
@@ -457,7 +521,7 @@ export class LocalAccessService {
       // 让人提交结果；pending 写入不占执行权（执行器按 expectedRevision 权威消费），
       // 与 GUI 提交按钮同一语义，若按占用拒绝则人工等待永远无法解锁。
       if (
-        id &&
+        id && !workspace &&
         spec.effect !== 'read' &&
         operationId !== 'run.cancel' &&
         operationId !== 'project.open' &&
@@ -472,8 +536,11 @@ export class LocalAccessService {
         // cooperate 的作用对象就是既有 waiting 任务；宿主仍核对 task/revision/waitKind。
         operationId !== 'flowAgent.cooperate' &&
         operationId !== 'humanTask.submit'
-      )
-        this.assertNoActiveTasks(id)
+      ) {
+        const upgrade = operationId === 'composite.upgrade.apply' && this.options.activeProjectId() === id
+          ? { nodeId: input.nodeId as string, phase: 'precheck' as const } : undefined
+        assertProjectHasNoActiveTasks(id, upgrade)
+      }
       const active = this.options.activeProjectId()
       // The desktop must never have its open canvas deleted from underneath it.
       if (operationId === 'project.delete' && id === active)
@@ -481,7 +548,9 @@ export class LocalAccessService {
       let result: unknown
       if (operationId === 'chat.skill.bind' && (id !== active || !this.options.desktop))
         throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
-      if (operationId === 'graph.execute') {
+      if(workspace) {
+        result=await callExternalStage(workspace,input,receiptActorScope,request.clientId,key,undefined,epoch=>{workspaceEpoch=epoch})
+      } else if (operationId === 'graph.execute') {
         if (!id || !this.options.desktop || active !== id)
           throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
         // A stale token must not reserve a task. Re-plan the authoritative editor
@@ -802,6 +871,8 @@ export class LocalAccessService {
           ? operationId === 'composite.upgrade.apply'
             ? await this.applyCompositeUpgrade(input, () => {
                 metadataCommitted = true
+              }, () => {
+                metadataCommitted = false
               })
             : await runCompositeOperation(operationId, input, {
                 diagnostics: f7Context.diagnostics,
@@ -830,6 +901,7 @@ export class LocalAccessService {
           desktop: this.options.desktop,
           requestId: request.requestId,
           clientId: request.clientId ?? 'cli',
+          ...(planIntent && receiptActorScope ? {planPrincipal:(request.clientId==='cli'||!request.clientId?'cli':'mcp')+':'+receiptActorScope}:{}),
           ...(key ? { idempotencyKey: key } : {}),
           diagnostics: { requestId: request.requestId, traceId: base.traceId, spanId }
         }
@@ -843,7 +915,7 @@ export class LocalAccessService {
           onRunning: () => this.controllingNode.set(id!, input.nodeId as string),
           activeProjectId: this.options.activeProjectId,
           desktop: this.options.desktop,
-          clientId: request.clientId,
+          clientId: request.clientId,receiptActorScope,
           diagnostics: { requestId: request.requestId, traceId: base.traceId, spanId }
         })
       } else if (operationId === 'flowStateMachine.submitEvent') {
@@ -962,7 +1034,7 @@ export class LocalAccessService {
       // Repositories use optional undefined properties; the wire contract is JSON.
       base.data = JSON.parse(JSON.stringify(result)) as unknown
       operationResponseSchema(operationId).parse(base)
-      if (key) this.finish(key, base)
+      if (key) this.finish(key, workspace ? {...base,data:{receipt:publicStageReceipt(workspace,base.data),epoch:workspaceEpoch}} : base)
       diagnostic('completed')
       return base
     } catch (error) {
@@ -1172,9 +1244,10 @@ export class LocalAccessService {
 
   private async applyCompositeUpgrade(
     input: Record<string, unknown>,
-    markCommitted: () => void
+    markCommitted: () => void,
+    markRolledBack: () => void
   ): Promise<unknown> {
-    return applyCompositeUpgradeOp(this.options, input, markCommitted)
+    return applyCompositeUpgradeOp(this.options, input, markCommitted, markRolledBack)
   }
 
   private async execute(
@@ -1584,9 +1657,7 @@ export class LocalAccessService {
             'output-projection',
             `${outputNode.type}: output projection lands with its node family package`
           )
-        const shape = buildProjectionShape(file, outputNode.id)
-        if (!shape) throw new AccessFailure('STORAGE_INCONSISTENT', 'output-projection')
-        const projected = projector(shape as Parameters<typeof projector>[0])
+        const projected=new FlowAssetStore(getDb(), projects.openProject).readSavedOutputs(file,outputNode.id)
         return {
           projectId: id,
           graphVersion: file.meta.graphVersion,
@@ -1655,7 +1726,13 @@ export class LocalAccessService {
         const contract = nodeContract(input.typeId as string, input.modelProfile as AgentModelProfileInput | undefined)
         if (input.modelProfile && !contract?.modelProfile) throw new AccessFailure('INVALID_INPUT', 'unsupported-node-model-profile')
         if (!contract) throw new AccessFailure('UNSUPPORTED_CONTRACT', 'node-type-read')
-        return contract
+        if (input.includeInputContracts === true) return contract
+        const legacyPort = (port: (typeof contract.ports.in)[number]): Omit<typeof port,'exclusiveGroup'> => {
+          const {exclusiveGroup: _group, ...legacy} = port
+          void _group
+          return legacy
+        }
+        return {...contract, ports:{in:contract.ports.in.map(legacyPort), out:contract.ports.out.map(legacyPort)}}
       }
       case 'project.list': {
         const all = projectDirectory(
@@ -1960,6 +2037,13 @@ export class LocalAccessService {
           conversations: conversations.slice(0, 50).map((conversation) => ({
             id: conversation.id.slice(0, 80),
             title: conversation.title.slice(0, 120),
+            ...(conversation.outputPolicy ? {
+              outputPolicy: {
+                mode: conversation.outputPolicy.mode, versionId: conversation.outputPolicy.versionId,
+                sessionId: conversation.id,
+                ...(conversation.outputPolicy.mode === 'frozen' ? { index: conversation.outputPolicy.index } : {})
+              }
+            } : {}),
             messageCount: conversation.messages.length,
             createdAt: conversation.createdAt,
             updatedAt: conversation.updatedAt,
@@ -1990,6 +2074,7 @@ export class LocalAccessService {
           projectId: id,
           nodeId: chatNode.id,
           sessionId: conversation.id,
+          ...(conversation.outputPolicy ? { outputPolicy: conversation.outputPolicy } : {}),
           total: conversation.messages.length,
           offset: input.offset as number,
           messages: messages.map((message) => ({

@@ -9,6 +9,13 @@
 - GUI、CLI 和 MCP 使用同一关闭、切换和保存桥。外部发起的单节点生图沿用原 `taskId` 查询、等待与停止。其他项目的后台生图可在当前画布运行中心进入原项目或停止。原项目状态产生冲突时保留素材和回执，避免覆盖新编辑。
 - 首批通过隔离浏览器画布，以及原生 Electron、CLI、MCP 和本地 HTTP 模拟供应商验收。复跑入口为 `node scripts/test-renderer-lifecycle.cjs --project-switch-only` 和个人版 QA 构建下的 `node scripts/acceptance/project-switch-background-image-e2e.cjs`。继续使用现有退出和网关核对规则。真实供应商、安装包、强制退出期间的供应商任务及交互型工作流仍待核对。
 
+## 第二批实施边界（2026-12-29 候选）
+
+- 此批次只扩展已有项目切换的独立生成路径。已经准备好输入、通过项目／节点占用检查的图像、视频、声音、AI处理与普通对话等单节点任务可在应用进程内离开原画布。项目 ID、节点 ID、runId 与原桌面会话绑定；排队准入凭据只可使用一次，离开后取到额度会重新检查已保存节点、权限及占用。
+- 返回首页或打开 B 项目，不自动取消 A 中已移交任务。结果先合并到原项目持久化文档；原画布正在重新挂载时由版本回执触发刷新，不覆盖无关的本地编辑。失效凭据、同项目同节点重复运行、占用冲突、原任务取消和权限失效必须沿用现有拒绝或核对机制。新的背景板、轨道剪辑与资源分类级联删除仍保持主线行为，本批不接触数据库 schema。
+- GUI、CLI、MCP 使用现有项目切换/关闭桥和任务查询语义；新增的是内部排队占用协议，不扩大公开执行权限。未准备必要输入、需人审或 Pi 交互授权、受 Agent Flow 控制的任务、整图/复合运行仍保留原画布保护。本批不承诺关闭整个应用后继续运行，也不承诺所有供应商异步任务均可重启恢复、所有媒体执行器均已逐一原生实测。
+- 定向入口：`node scripts/run-vitest.cjs run test/background-generation-admission.test.ts test/project-background-persistence.test.ts test/agent-flow-command-ipc.test.ts`；真实 Chromium 入口：`node scripts/test-background-generations.cjs`；三端接入结构门禁：`node scripts/guard-agent-parity.cjs`。隔离 SQLite、合成网关和浏览器通过不等于实际供应商或 Windows/macOS 桌面验收，未完成的验收需保留为待核对。
+
 ## 用户可见行为
 
 - 底部工具栏在「上传」左边加「项目」图标。鼠标悬浮即在左侧打开列表，点击图标可保持展开。指针从图标移到列表时，列表保持可用。

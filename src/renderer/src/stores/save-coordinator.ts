@@ -8,6 +8,10 @@
 // ④ REVISION_CONFLICT 交给注入的 onConflict（渲染层重载），协调器停在 dirty 等 reset，
 //    绝不显示「已保存」。
 import { create } from 'zustand'
+import type { Editor, TLShapeId } from 'tldraw'
+import type { NodeCardShape } from '../canvas/NodeCardShape'
+import type { CompositeManifest } from '@shared/composite/manifest'
+import type { ProjectionOutcome } from '../composite/projected-rebinding'
 
 export type SavePhase = 'saved' | 'dirty' | 'saving' | 'failed' | 'paused'
 
@@ -25,9 +29,16 @@ export interface SaveCoordinatorState {
 
 export interface SaveCoordinatorDeps {
   projectId?: string
+  /** Store identity, not just a matching id, while old and new canvases mount. */
+  ownsReadyEditor?: (editor: Editor) => boolean
   getGraphVersion?: () => number
+  rebindComposite?: (editor: Editor, nodeId: TLShapeId, next: CompositeManifest, contentHash: string,
+    expectedVersion: number, recheckCompatibility?: (shape: NodeCardShape) => boolean) => Promise<ProjectionOutcome>
   /** Detect synchronous editor changes before tldraw dispatches its batched listener. */
   hasUncommittedDocument?: () => boolean
+  /** The actual acknowledged document baseline matches the live editor, with
+   * no pending candidate. Optional legacy observers cannot prove this. */
+  hasCommittedDocument?: () => boolean
   /**
    * 实际保存：读取当前最新状态发起请求。resolve 的 graphVersion 是磁盘新版本号，
    * 仅作诊断记录；确认哪个修改序号以事务出发时的 savingFrom 为准。
@@ -47,6 +58,11 @@ interface SaveCoordinatorActions {
   markDirty: () => void
   /** 立即发起保存；在途中调用为无操作（编辑已由 dirty 序号承载，结束后自动补发）。 */
   flush: () => Promise<void>
+  /** A candidate snapshot write shares the ordinary save slot. The caller
+   * installs the acknowledged projection into its own document/baseline only
+   * after a current-owner receipt; independent edits remain dirty. */
+  commitProjection: <T>(editor: Editor, expectedVersion: number,
+    work: (stillOwns: () => boolean) => Promise<{ graphVersion: number; result: T }>) => Promise<T>
   /** 重载/初始化完成：以磁盘版本号重置基线。 */
   reset: (persistedVersion: number) => void
   /** 进入/退出暂停（restoreFailed 期间不保存）。 */
@@ -71,6 +87,8 @@ const idlePhaseAfter = (
 }
 
 export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
+  let projectionReservation: symbol | null = null
+  let projectionPaused = false
   const runSave = async (): Promise<void> => {
     const state = get()
     const deps = state.deps
@@ -139,8 +157,11 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
     savingFrom: -1,
     deps: null,
 
-    bind: (deps) =>
-      set((s) => ({ deps, generation: s.generation + 1, inFlight: false, savingFrom: -1 })),
+    bind: (deps) => {
+      projectionReservation = null
+      projectionPaused = false
+      set((s) => ({ deps, generation: s.generation + 1, inFlight: false, savingFrom: -1 }))
+    },
     markDirty: () =>
       set((s) => ({
         dirtyVersion: s.dirtyVersion + 1,
@@ -150,6 +171,62 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
     flush: async () => {
       await runSave()
     },
+    commitProjection: async <T>(editor: Editor, expectedVersion: number,
+      work: (stillOwns: () => boolean) => Promise<{ graphVersion: number; result: T }>): Promise<T> => {
+      const initial = get(), deps = initial.deps
+      if (!deps?.ownsReadyEditor?.(editor) || deps.getGraphVersion?.() !== expectedVersion ||
+          initial.inFlight || initial.phase !== 'saved' || initial.dirtyVersion !== initial.persistedVersion ||
+          deps.hasUncommittedDocument?.()) throw Object.assign(new Error('投影保存前画布版本已经变化'), { code: 'REVISION_CONFLICT' })
+      const reservation = Symbol('projection')
+      projectionReservation = reservation
+      projectionPaused = false
+      const stillOwns = (): boolean => !projectionPaused && projectionReservation === reservation && get().deps === deps && get().generation === initial.generation &&
+        get().phase !== 'paused' && deps.ownsReadyEditor?.(editor) === true
+      set({ inFlight: true, phase: 'saving', savingFrom: initial.dirtyVersion, lastError: null })
+      try {
+        const receipt = await work(stillOwns)
+        if (!stillOwns() || receipt?.graphVersion !== expectedVersion + 1 ||
+            deps.getGraphVersion?.() !== receipt.graphVersion) throw new Error('投影保存回执未确认')
+        // The live projection itself and net-zero user edits may have delivered
+        // dirty events before the acknowledged baseline was adopted. Consume
+        // those events only when this owner proves the actual committed
+        // document already matches; do not treat the pending snapshot as proof.
+        const matchesCommitted = deps.hasCommittedDocument?.() === true && deps.hasUncommittedDocument?.() === false
+        if (!stillOwns() || deps.getGraphVersion?.() !== receipt.graphVersion)
+          throw new Error('投影保存回执未确认')
+        set(s => ({
+          persistedVersion: Math.max(s.persistedVersion, matchesCommitted ? s.dirtyVersion : initial.dirtyVersion),
+          lastSavedAt: Date.now(), lastError: null
+        }))
+        // The renderer's batched listener may not have delivered a concurrent
+        // synchronous user edit yet. Do not lose it when claiming the slot.
+        if (deps.hasUncommittedDocument?.() && get().dirtyVersion === get().persistedVersion) get().markDirty()
+        const after = get()
+        projectionReservation = null
+        if (after.dirtyVersion > after.persistedVersion) {
+          set({ inFlight: false, phase: 'dirty' })
+          void runSave()
+        } else {
+          set({ inFlight: false, phase: 'saved' })
+          deps.onSuccess?.()
+        }
+        return receipt.result
+      } catch (error) {
+        if (stillOwns()) {
+          const err = error as { code?: string; message?: string }
+          set({ inFlight: false, phase: err.code === 'REVISION_CONFLICT' ? 'dirty' : 'failed',
+            lastError: err.message ?? String(error) })
+          if (err.code === 'REVISION_CONFLICT') deps.onConflict()
+          else deps.onFailure(err)
+        } else if (projectionReservation === reservation && get().deps === deps) {
+          // Same coordinator reset must not leave a stale reservation alive.
+          set({ inFlight: false })
+        }
+        throw error
+      } finally {
+        if (projectionReservation === reservation) projectionReservation = null
+      }
+    },
     reset: (persistedVersion) =>
       set((s) => ({
         generation: s.generation + 1,
@@ -158,10 +235,12 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
         phase: 'saved',
         lastError: null
       })),
-    setPaused: (paused) =>
+    setPaused: (paused) => {
+      if (paused && projectionReservation) projectionPaused = true
       set((s) => ({
         phase: paused ? 'paused' : s.dirtyVersion > s.persistedVersion ? 'dirty' : 'saved'
       }))
+    }
   }
 })
 

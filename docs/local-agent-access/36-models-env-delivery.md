@@ -143,7 +143,7 @@ CLI 令牌合法、MCP 名唯一且不与保留命令冲突。
    resolvedFrom:'feature-binding'}` 且响应/事件不含假密钥或地址；显式 `provider::model` →
    `resolvedFrom='explicit-target'`；目标不存在 → `MODEL_TARGET_NOT_FOUND`；
    能力不匹配 → `MODEL_OPERATION_MISMATCH`；已绑定但无密钥 → `MODEL_NOT_CONFIGURED`；
-6. 环境：把 `CANVAS_STUDIO_FFMPEG_PATH`/`CANVAS_STUDIO_AUDIO_SEPARATOR_PATH` 指向必然不存在的文件，
+6. 环境：把 `CANVAS_STUDIO_FFMPEG_PATH`/`CANVAS_STUDIO_DBS_PYTHON` 指向必然不存在的文件，
    `environment.local` 仍 `completed`，`ffmpeg/ffprobe/audioSeparator.available=false`、
    `videoEngine.ready=false`（全新数据目录）、不声称 installing；`indexTts` 只含 `ready`/`state`
    两个键（白名单），且整个响应不含临时数据目录路径（无本机路径泄漏）；

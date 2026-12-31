@@ -102,7 +102,7 @@ export class AgentSdkModel implements AgentModelPort {
     private readonly scopedTransport?: ScopedAgentFetchTransport
   ) {}
 
-  async review(input: ReviewContext, signal: AbortSignal): Promise<ReviewModelVerdict> {
+  async review(input: ReviewContext, signal: AbortSignal, beforeDispatch?:()=>void): Promise<ReviewModelVerdict> {
     const samples = input.videoSamples
     if (samples) VideoReviewEvidenceSchema.parse(samples.evidence)
     const imageInput = input.imageInput
@@ -282,7 +282,7 @@ export class AgentSdkModel implements AgentModelPort {
         return ReviewModelVerdictSchema.parse(calls[0].input)
       }
       const measurement = limit !== undefined && transport
-        ? await transport.withBudget(limit, review)
+        ? await transport.withBudget(limit, review,beforeDispatch)
         : undefined
       const verdict = measurement ? measurement.result : await review()
       emitGatewayEvent('model.request.completed', '资产审核完成', context, {

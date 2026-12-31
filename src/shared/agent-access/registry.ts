@@ -1,5 +1,6 @@
 import { verifyInput, verifyOutput } from './verify'
 import { z } from 'zod'
+import { chatConversationDto, chatOutputBody } from './chat-ops'
 import { MAX_VIDEO_MARKERS } from '../video-markers'
 import { OPERATION_REQUIREMENTS } from './metadata'
 import { SkillCatalogRequestSchema, SkillCatalogSchema } from '../skill-catalog'
@@ -27,6 +28,7 @@ import {
   skillSummary,
   templateSummary
 } from './ops/common'
+import { STAGE_OPERATIONS, STAGE_OUTPUTS } from './ops/stage-workspace'
 import { FLOW_AGENTS_OPERATIONS, FLOW_AGENTS_OUTPUTS } from './ops/flow-agents'
 import { FLOW_ASSETS_OPERATIONS, FLOW_ASSETS_OUTPUTS } from './ops/flow-assets'
 import { FLOW_COMMANDS_OPERATIONS, FLOW_COMMANDS_OUTPUTS } from './ops/flow-commands'
@@ -577,6 +579,7 @@ export const ACCESS_OPERATIONS = {
   ...HISTORY_OPERATIONS,
   ...TRANSFER_OPERATIONS,
   ...FLOW_AGENTS_OPERATIONS,
+  ...STAGE_OPERATIONS,
   ...FLOW_COMMANDS_OPERATIONS,
   ...FLOW_ASSETS_OPERATIONS,
   ...SETTINGS_OPERATIONS,
@@ -1068,20 +1071,7 @@ export const ACCESS_OUTPUTS = {
       modelKey: z.string().max(200),
       system: z.string().max(2000),
       activeConversationId: z.string().max(80).nullable(),
-      conversations: z
-        .array(
-          z
-            .object({
-              id: z.string().max(80),
-              title: z.string().max(120),
-              messageCount: z.number().int().nonnegative(),
-              createdAt: z.number(),
-              updatedAt: z.number(),
-              active: z.boolean()
-            })
-            .strict()
-        )
-        .max(50)
+      conversations: z.array(chatConversationDto).max(50)
     })
     .strict(),
   'chat.messages': z
@@ -1089,6 +1079,7 @@ export const ACCESS_OUTPUTS = {
       projectId: identifier,
       nodeId,
       sessionId: z.string().max(80),
+      outputPolicy: chatOutputBody.optional(),
       total: z.number().int().nonnegative(),
       offset: z.number().int().nonnegative(),
       messages: z
@@ -1257,6 +1248,7 @@ export const ACCESS_OUTPUTS = {
   ...HISTORY_OUTPUTS,
   ...TRANSFER_OUTPUTS,
   ...FLOW_AGENTS_OUTPUTS,
+  ...STAGE_OUTPUTS,
   ...FLOW_COMMANDS_OUTPUTS,
   ...FLOW_ASSETS_OUTPUTS,
   ...SETTINGS_OUTPUTS,

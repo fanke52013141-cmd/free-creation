@@ -11,8 +11,11 @@ const { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFil
 const { join } = require('node:path')
 
 const root = process.cwd()
-const qaRoot = join(root, 'qa', 'local-agent-access')
-const evidenceRoot = join(root, 'docs', 'local-agent-access', 'evidence')
+const qaRoot = process.env.CANVAS_ACCEPTANCE_BATCH_ROOT || join(root, 'qa', 'local-agent-access')
+// Explicit standalone archival may still update documentation. A verification
+// run must keep its raw receipts and index inside that run, not edit its input.
+const evidenceRoot = process.env.CANVAS_ACCEPTANCE_BATCH_ROOT
+  ? join(qaRoot,'archive') : require('./qa-output.cjs').qaOutputPath('docs/local-agent-access/evidence')
 
 if (!existsSync(qaRoot)) {
   console.log('没有 qa/local-agent-access 目录，先跑验收脚本')
@@ -59,4 +62,4 @@ if (!existsSync(indexPath)) {
   )
 }
 if (indexLines.length) writeFileSync(indexPath, indexLines.join('\n') + '\n', { encoding: 'utf8', flag: 'a' })
-console.log(`共归档 ${indexLines.length} 份报告到 docs/local-agent-access/evidence/`)
+console.log(`共归档 ${indexLines.length} 份报告到 ${evidenceRoot}`)

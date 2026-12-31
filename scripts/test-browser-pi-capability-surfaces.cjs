@@ -141,6 +141,7 @@ const mockSkill = {
         const { useNodePanelStore }=await import('/src/stores/nodePanel.ts')
         useNodePanelStore.getState().open('contract','shape:cap-audit-'+kind,'settings')
       },kind)
+      if(kind==='chat') await page.getByRole('tab',{name:'输入输出',exact:true}).click()
       await page.locator('.cap-summary').waitFor()
     }
     const refresh = () => findButton('刷新能力中心',center).click()

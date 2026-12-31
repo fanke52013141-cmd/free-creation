@@ -174,7 +174,7 @@ function fixture(review?: AgentModelPort['review']) {
     })
   const publish = (decision: unknown): void => {
     store.review.meta.nodeResult = JSON.stringify(decision)
-    store.review.meta.nodeRun = { status: 'success', runId: 'review', startedAt: 0, inputs: [] }
+    store.review.meta.nodeRun = { status: 'success', runId: 'review', startedAt: 0, inputs: {} }
   }
   return { store, file, host, ledger, assets, version, publish, calls: () => calls }
 }

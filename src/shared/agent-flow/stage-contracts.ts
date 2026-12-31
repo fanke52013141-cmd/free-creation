@@ -158,7 +158,10 @@ export const StageDeliveryRecordSchema = z
     reviewPassed: z.boolean(),
     definitionRevision: z.string().regex(/^sha256:[a-f0-9]{64}$/),
     acceptedAt: z.number().int().nonnegative(),
-    stale: z.boolean().default(false)
+    stale: z.boolean().default(false),
+    sourceRevisionId: id.optional(),
+    previousRefs: z.array(assetRef).min(1).max(128).optional(),
+    staleReason: z.literal('upstream_revision').optional()
   })
   .strict()
 export type StageDeliveryRecord = z.infer<typeof StageDeliveryRecordSchema>

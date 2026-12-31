@@ -1,3 +1,4 @@
+import { isStageWorkspaceEnabled } from './stage-workspace-host'
 import { exportCanvasFlowGraph } from './graph-canvas-export'
 import { FlowDefinitionStore } from './definition-store'
 import { graphCanvasScopeHash } from './graph-canvas-version'
@@ -101,6 +102,59 @@ function assertBuildCapabilities(plan: BuildPreview['plan']): void {
 /** Proposals persist before any mutation. A saved graph, rather than renderer acknowledgement, proves commit. */
 export class FlowBuilderHost {
   private readonly active = new Set<string>()
+  // Held only during actual desktop materialization; independent plans can progress.
+  private readonly applyingPlans = new Map<string, string>()
+  releasePlanClaim(buildId: string, lease: string): void {
+    if (this.applyingPlans.get(buildId) === lease) this.applyingPlans.delete(buildId)
+  }
+  planEnabled(projectId: string): boolean {
+    return isStageWorkspaceEnabled(this.db, projectId)
+  }
+  private assertPlanEnabled(projectId: string): void {
+    if (!this.planEnabled(projectId))
+      throw new AgentRuntimeError('WORKSPACE_DISABLED', 'builder')
+  }
+  claimPlanApply(projectId: string, buildId: string, lease: string): FlowGraphPreview {
+    this.activeFile(projectId)
+    this.assertPlanEnabled(projectId)
+    const preview = this.readGraph(projectId, buildId)
+    if (!preview?.planRevision || preview.state !== 'preview' ||
+        preview.planRevision.expiresAt <= Date.now() || this.applyingPlans.has(buildId))
+      throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'builder')
+    this.applyingPlans.set(buildId, lease)
+    return preview
+  }
+  /** Only main constructs scope/digest; renderer never supplies identities or expiry. */
+  proposePlanGraph(input: {
+    projectId: string; graph: FlowGraph; intentId: string; principal: string; requestId: string
+    expectedRevision: number; digest: string
+  }): FlowGraphPreview {
+    const hash = (v: unknown) => createHash('sha256').update(canonicalFlowJson(v)).digest('hex')
+    const scope = hash([input.projectId,input.principal,input.intentId])
+    const request = hash(input.requestId)
+    const digest = hash([input.digest, input.graph, input.expectedRevision])
+    this.activeFile(input.projectId)
+    return this.db.transaction(() => {
+      this.assertPlanEnabled(input.projectId)
+      const history = this.listGraphPreviews(input.projectId).filter(p => p.planRevision?.scope === scope)
+      const latest = history.reduce<FlowGraphPreview|undefined>((a,b) =>
+        !a || b.planRevision!.revision > a.planRevision!.revision ? b : a, undefined)
+      const repeated = history.find(p => p.planRevision!.request === request)
+      if (repeated) {
+        if (repeated.planRevision!.digest !== digest) throw new AgentRuntimeError('REQUEST_ID_CONFLICT', 'builder')
+        return repeated
+      }
+      if ((latest?.planRevision?.revision ?? 0) !== input.expectedRevision ||
+          (latest && (this.applyingPlans.has(latest.buildId) || latest.state === 'committed' ||
+            this.graphCommitState(latest,this.activeFile(input.projectId)) !== 'incomplete')))
+        throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'builder')
+      const next = this.proposeGraphNow({projectId:input.projectId, graph:input.graph, requestId:request}, {
+        scope, revision:input.expectedRevision + 1, request, digest, expiresAt:Date.now()+15*60_000
+      })
+      if (latest?.state === 'preview') { latest.state='discarded'; this.saveGraph(latest) }
+      return next
+    }).immediate()
+  }
   constructor(
     private readonly db: Database.Database,
     private readonly open: (id: string) => ProjectFile | null,
@@ -279,9 +333,20 @@ export class FlowBuilderHost {
     projectId: string
     graph: FlowGraph
     sourceGraph?: FlowGraphPreview['sourceGraph']
+    methodPreview?:true
     requestId: string
   }): Promise<FlowGraphPreview> {
+    return this.proposeGraphNow(input)
+  }
+  private proposeGraphNow(input: {
+    projectId: string
+    graph: FlowGraph
+    sourceGraph?: FlowGraphPreview['sourceGraph']
+    methodPreview?: true
+    requestId: string
+  }, planRevision?: FlowGraphPreview['planRevision']): FlowGraphPreview {
     const file = this.activeFile(input.projectId)
+    if(input.methodPreview&&!isStageWorkspaceEnabled(this.db,input.projectId))throw new AgentRuntimeError('WORKSPACE_DISABLED','builder')
     const graph = FlowGraphSchema.parse(input.graph)
     // 校验+编译（非法图抛 FlowGraphCompileError，由 op 层转结构化错误）；不调模型。
     // BL-10：能力目录含已发布节点流，propose 与 validate/compile 同源，避免「校验过、提案拒」。
@@ -290,15 +355,16 @@ export class FlowBuilderHost {
     })
     if (!compiled.runnable) throw new FlowGraphCompileError(compiled.runtimeErrors)
     const anchor = compiled.coordinatorNodeId
-    const buildId = `graph-${createHash('sha256')
-      .update(JSON.stringify([input.projectId, anchor, input.requestId]))
+    const buildId = `${planRevision ? 'plan' : 'graph'}-${createHash('sha256')
+      .update(JSON.stringify([input.projectId, anchor, ...(planRevision ? [planRevision.scope] : []), input.requestId]))
       .digest('hex')
       .slice(0, 24)}`
     const replay = this.readGraph(input.projectId, buildId)
     if (replay) {
       if (
         canonicalFlowJson(replay.graph) !== canonicalFlowJson(graph) ||
-        canonicalFlowJson(replay.sourceGraph ?? null) !== canonicalFlowJson(input.sourceGraph ?? null)
+        canonicalFlowJson(replay.sourceGraph ?? null) !== canonicalFlowJson(input.sourceGraph ?? null) ||
+        Boolean(replay.methodPreview)!==Boolean(input.methodPreview)
       )
         throw new AgentRuntimeError('REQUEST_ID_CONFLICT', 'builder')
       return replay
@@ -323,6 +389,7 @@ export class FlowBuilderHost {
     for (const node of compiled.nodes) node.x += offset
     const preview: FlowGraphPreview = {
       source: 'graph',
+      ...(input.methodPreview?{methodPreview:true as const}:{ }),
       buildId,
       projectId: input.projectId,
       nodeId: anchor,
@@ -331,6 +398,7 @@ export class FlowBuilderHost {
         file.tldrawSnapshot ? file : { ...file, tldrawSnapshot: { store: {} } }
       ),
       state: 'preview',
+      ...(planRevision ? {planRevision} : {}),
       graph,
       ...(input.sourceGraph ? { sourceGraph: input.sourceGraph } : {}),
       nodes: compiled.nodes,
@@ -360,6 +428,8 @@ export class FlowBuilderHost {
     const file = this.activeFile(input.projectId)
     const preview = this.readGraph(input.projectId, input.buildId)
     if (!preview) throw new AgentRuntimeError('FLOW_BUILD_MISSING', 'builder')
+    if (this.applyingPlans.has(input.buildId))
+      throw new AgentRuntimeError('FLOW_REVISION_CONFLICT','builder')
     const commitState = this.graphCommitState(preview, file)
     if (commitState === 'diverged')
       throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED', 'builder')
@@ -379,6 +449,7 @@ export class FlowBuilderHost {
     const file = this.activeFile(input.projectId)
     const preview = this.readGraph(input.projectId, input.buildId)
     if (!preview) throw new AgentRuntimeError('FLOW_BUILD_MISSING', 'builder')
+    if(preview.methodPreview&&preview.state==='preview'&&!isStageWorkspaceEnabled(this.db,input.projectId))throw new AgentRuntimeError('WORKSPACE_DISABLED','builder')
     const commitState = this.graphCommitState(preview, file)
     if (commitState === 'diverged')
       throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED', 'builder')
@@ -388,6 +459,9 @@ export class FlowBuilderHost {
       this.saveGraph(preview)
       return preview
     }
+    if (preview.planRevision) this.assertPlanEnabled(input.projectId)
+    if (preview.planRevision && (preview.state !== 'preview' || preview.planRevision.expiresAt <= Date.now()))
+      throw new AgentRuntimeError('FLOW_REVISION_CONFLICT','builder')
     if (preview.state !== 'preview') return preview
     const revisionFile = file.tldrawSnapshot ? file : { ...file, tldrawSnapshot: { store: {} } }
     if (projectSemanticRevision(revisionFile) !== preview.semanticRevision)

@@ -116,6 +116,8 @@ export interface SubflowRequest {
   itemRunId?: string
   /** Incomplete attempts may provide verified prior steps; hosts must revalidate them. */
   resumeOutputs?: Record<string, ContractOutputs>
+  /** Exact interrupted image node. Recovery is read-only and cannot replay a missing paid prefix. */
+  recoverableImageNode?: string
   /** 一旦子流程发起可能计费的请求，禁止整项自动重放。 */
   onRemoteSubmission?: () => void
   iterationNodeId?: string
@@ -160,6 +162,8 @@ export interface NodeDiagnosticsContext {
  * 直接调用 main/gateway 模块的实现。
  */
 export interface NodeExecutionContext {
+  /** Internal receipt from the admitted host; no model dispatch on output projection. */
+  externalRootReceipt?: import('../agent-flow/desktop-tasks').FlowAgentReply
   /** Only the external whole-canvas parent transfers control to an unbound human assignment. */
   handoffStandaloneHuman?: boolean
   executionId?: string
@@ -167,7 +171,8 @@ export interface NodeExecutionContext {
   /** Desktop form submission scoped to the observed coordinator wait. */
   contextMaterial?: { taskId: string; waitRevision: number; text: string }
   /** Explicit resume from a verified pending human decision; never fall back to a new start. */
-  expectedAgentResume?: { taskId: string; waitRevision: number; dispatchOnly?: true }
+  expectedMethodStart?: import('../agent-flow/method-contracts').MethodSelection
+  expectedAgentResume?: { taskId: string; waitRevision: number; dispatchOnly?: true; adoptionDigest?:string; adoptionEventId?:string }
   node: CanvasNode
   shape: NodeShape
   inputs: ContractInputMap
@@ -187,6 +192,10 @@ export interface NodeExecutionContext {
   signal: CancelSignal
   /** Best-effort, redacted stage logging persisted with this run and relayed to main.log. */
   trace?: (phase: NodeExecutionPhase, level: 'info' | 'error', message: string) => void
+  /** Created by the interactive host only; permission is for one *additional* model call. */
+  confirmCompletedChatRegeneration?: (input: { attempt: number; providerId: string; modelId: string }) => Promise<boolean>
+  /** Receipt facts are observed, never inferred from translated provider error strings. */
+  onChatReceipt?: (code: 'CHAT_NOT_DISPATCHED' | 'CHAT_COMPLETED' | 'CHAT_COMPLETED_INVALID') => void
   /** Provider/model identifiers only; secrets and request bodies must never be included. */
   setDiagnosticTarget?: (target: NodeExecutionTarget) => void
   /** 结构化诊断上下文（L01）；最小 mock 可不注入。 */

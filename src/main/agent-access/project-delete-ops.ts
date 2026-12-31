@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getDb } from '../store/db'
 import * as projects from '../store/projects.repo'
+import { compositeInstanceHasActiveRun } from '../store/composite.repo'
 import { AccessFailure } from './access-failure'
 import { isGuiRunBusy } from './gui-busy'
 import { isGenerationReceiptTaskActive } from '../gateway/generation-receipts'
@@ -61,10 +62,18 @@ export function assertProjectCanNavigate(id: string): void {
   if (isProjectTaskOccupied(id, true)) throw new AccessFailure('RESOURCE_BUSY', 'task-occupancy')
 }
 
-export function assertProjectHasNoActiveTasks(id: string): void {
+export function assertProjectHasNoActiveTasks(
+  id: string,
+  upgrade?: { nodeId: string; phase: 'precheck' | 'patch-admission' }
+): void {
   if (projects.hasRecoveryCopy(id)) throw new AccessFailure('RESOURCE_BUSY', 'recovery-ownership')
-  if (isGuiRunBusy(id)) throw new AccessFailure('RESOURCE_BUSY', 'gui-run-occupancy')
-  if (isProjectTaskOccupied(id)) throw new AccessFailure('RESOURCE_BUSY', 'task-occupancy')
+  const phase = isGuiRunBusy(id) ? 'gui-run-occupancy' : isProjectTaskOccupied(id) ? 'task-occupancy' : null
+  if (!phase) return
+  // Keep the project-wide refusal. An upgrade has a more precise reason only
+  // when the durable ledger ALSO proves that this very instance is occupied.
+  if (upgrade && compositeInstanceHasActiveRun(id, upgrade.nodeId))
+    throw new AccessFailure('UPGRADE_BLOCKED', upgrade.phase, 'RESOURCE_BUSY')
+  throw new AccessFailure('RESOURCE_BUSY', phase)
 }
 
 function deletionOccupied(id: string): boolean {

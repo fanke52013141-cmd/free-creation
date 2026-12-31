@@ -1,10 +1,10 @@
 # 节点详情侧栏统一设计规则
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 1f87e5a2
-> verification-evidence: [2026-12-13 历史复核基线](./VERIFICATION_2026_12_13.md)
-> verification-scope: 源码核对；Chromium 138、1500×950 重跑定向布局脚本，35 类节点标题/标签及四类公共侧栏关闭通过，不含所有窗口和交互。
+> last-verified: 2026-12-29
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 真实端口和固定页签的源码断言；侧栏内控件/关闭的指针归属；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 版本：v1.1（2026-11-07 侧栏简化裁决同步；2026-11-26 核对）
 

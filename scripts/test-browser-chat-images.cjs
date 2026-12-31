@@ -35,7 +35,9 @@ const path = require('node:path')
       const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()))
       window.api.gateway.imageGenerate = async input => {
         window.__chatImageCalls.push(input)
-        await new Promise(resolve => setTimeout(resolve, 1000))
+        if (window.__chatImageCalls.length === 1) {
+          await new Promise(resolve => { window.__releaseFirstImage = resolve })
+        }
         return window.api.importMediaBuffer({ projectId: project.id, data: bytes, mime: 'image/png', name: '本地生图测试.png' })
       }
       window.api.batchExportMedia = async (projectId, ids) => {
@@ -83,6 +85,8 @@ const path = require('node:path')
     await loading.waitFor()
     assert.equal(await loading.evaluate(element => getComputedStyle(element).backgroundImage), 'none')
     assert.equal(await loading.evaluate(element => getComputedStyle(element).boxShadow), 'none')
+    await page.waitForFunction(() => typeof window.__releaseFirstImage === 'function')
+    await page.evaluate(() => window.__releaseFirstImage())
     await page.locator('.chat-dialog-image img').waitFor()
     assert.equal(await page.locator('.chat-dialog-avatar').first().evaluate(element => getComputedStyle(element).borderRadius), '8px')
     await page.waitForFunction(() => document.querySelector('.chat-dialog-image img')?.naturalWidth === 1024)
@@ -197,7 +201,22 @@ const path = require('node:path')
     assert.ok(Math.abs(docked.x + docked.width - 1440) < 1)
     assert.equal(docked.height, 900 - 44)
     await actions.nth(2).click()
+    // Short work areas leave too little room above a chip. A top-layer hover
+    // preview must never intercept the floating window's own toolbar.
+    await page.setViewportSize({ width: 1440, height: 650 })
     const openImage = floating.locator('.chat-sent-files .chat-file-open').first()
+    await openImage.hover()
+    await floating.locator('.chat-file-preview img').waitFor()
+    const hit = await actions.nth(2).evaluate(button => {
+      const { x, y, width, height } = button.getBoundingClientRect()
+      const target = document.elementFromPoint(x + width / 2, y + height / 2)
+      return button.contains(target)
+    })
+    assert.equal(hit, true, '预览附件时，短窗口的固定按钮不能被预览层拦截')
+    await actions.nth(2).click()
+    assert.ok(await floating.evaluate(el => el.classList.contains('is-docked')))
+    await actions.nth(2).click()
+    await page.setViewportSize({ width: 1440, height: 900 })
     const floatingPreview = floating.getByRole('dialog', { name: '图片预览', exact: true })
     const closePreview = floatingPreview.getByRole('button', { name: '关闭图片预览', exact: true })
     await openImage.click()

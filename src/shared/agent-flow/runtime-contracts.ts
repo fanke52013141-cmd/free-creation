@@ -64,6 +64,8 @@ export const AgentTaskSnapshotSchema = z
     scopedRequestBudgetBytes: z.number().int().min(1).max(1048576).optional(),
     scopedObservations: z.array(ScopedObservationSelectorSchema).max(128).optional(),
     humanFeedback: z.string().max(4096).optional(),
+    revisionOf: z.object({revisionId:id,oldTaskId:id,round:z.number().int().min(2).max(128),
+      baseRef:AgentFlowAssetRefSchema,baseDigest:z.string().min(1).max(128)}).strict().optional(),
     rework: z
       .object({
         originalTaskId: id,

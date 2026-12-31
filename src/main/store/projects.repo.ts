@@ -1,7 +1,11 @@
+import { compositeInstanceHasActiveRun } from './composite.repo'
+import { readCompositeCanvasBinding } from '../../shared/composite/instance-config'
+import { canonicalCompositeJson } from '../../shared/composite/manifest'
 import { listArtifactRecipes, saveArtifactRecipe } from './artifact-recipes.repo'
 import { copyArtifactRecipe } from '../../shared/artifact-recipe'
 // 项目仓库：SQLite 索引 + project.json 图数据（见《技术框架与规范》§9）
 import { nanoid } from 'nanoid'
+import { createHash } from 'node:crypto'
 import {
   mkdirSync,
   readFileSync,
@@ -15,7 +19,8 @@ import {
   unlinkSync,
   statSync,
   lstatSync,
-  copyFileSync
+  copyFileSync,
+  type Stats
 } from 'fs'
 import { copyFile, open as openAsync, rename as renameAsync, rm as rmAsync } from 'fs/promises'
 import { basename, join } from 'path'
@@ -115,7 +120,7 @@ function acquireProjectFileLock(lockPath: string): number {
   throw new GraphWriteInProgressError()
 }
 
-function acquireProjectWriteLock(id: string, movingDirectory = false): () => void {
+function acquireProjectWriteLock(id: string, movingDirectory = false, reconcileJournal = true): () => void {
   const lockPath = projectJsonPath(id) + '.write-lock'
   const ownership = acquireProcessLock(`project:${lockPath}`)
   let fd: number
@@ -139,7 +144,7 @@ function acquireProjectWriteLock(id: string, movingDirectory = false): () => voi
     })
   }
   try {
-    resolveBatch(id, projectJsonPath(id))
+    if (reconcileJournal) resolveBatch(id, projectJsonPath(id))
     return release
   } catch (error) {
     release()
@@ -759,6 +764,71 @@ export function openProject(id: string): ProjectFile | null {
   return file
 }
 
+/** A revision acknowledgement is a publication proof, not a recovery read.
+ * Never reconcile SQLite from a promoted-but-uncommitted primary, accept a
+ * backup, or observe either side of an unfinished project batch as final.
+ * Ordinary openProject retains its independent user-facing recovery behavior.
+ */
+export function readStageRevisionProject(id: string): ProjectFile | null {
+  return readStrictStagePrimary(id, false)
+}
+
+function readStrictStagePrimary(id: string, ownWriteLock: boolean): ProjectFile | null {
+  try {
+    const path = projectJsonPath(id)
+    const writing = (): boolean =>
+      (!ownWriteLock && existsSync(path + '.write-lock')) || existsSync(path + '.batch-rollback')
+    if (writing()) return null
+    const meta = getProject(id)
+    if (!meta) return null
+    // Bypass the normal recovery/text cache; this must be the current primary.
+    const before = lstatSync(path)
+    if (!before.isFile()) return null
+    const file = JSON.parse(readFileSync(path, 'utf-8')) as ProjectFile
+    const after = lstatSync(path)
+    if (
+      !after.isFile() ||
+      before.ino !== after.ino ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs ||
+      !validSnapshot(file, id) ||
+      file.meta.graphVersion !== meta.graphVersion ||
+      getProject(id)?.graphVersion !== file.meta.graphVersion ||
+      writing()
+    )
+      return null
+    return file
+  } catch {
+    // Missing, unreadable, corrupt and in-progress primaries are not proof.
+    return null
+  }
+}
+
+/** Saved-method admission: take the same file lock as an ordinary save, then a
+ * SQLite writer reservation. Never hold either across model work or async UI.
+ * Unlike ordinary reads, an unresolved journal, backup, non-regular primary or
+ * mismatching DB graph version cannot attest to the chosen method version. */
+export function withPinnedMethodProject<T>(
+  id: string,
+  expectedGraphVersion: number,
+  action: (file: ProjectFile) => T
+): T | null {
+  if (!getProject(id)) return null
+  // An admission is not a recovery action: the journal may have appeared after
+  // the initial strict read. Preserve it and let the locked primary check refuse.
+  const release = acquireProjectWriteLock(id, false, false)
+  try {
+    return getDb().transaction(() => {
+      const current = readStrictStagePrimary(id, true)
+      if (!current || current.meta.graphVersion !== expectedGraphVersion) return null
+      return action(current)
+    }).immediate()
+  } finally {
+    release()
+  }
+}
+
 /**
  * Destructive reference checks must not treat backup fallback as the latest graph.
  * Pending batch journals still expose the correct side of their transaction.
@@ -766,6 +836,54 @@ export function openProject(id: string): ProjectFile | null {
 export function inspectProjectForCompositeMutation(id: string): ProjectFile | null {
   const snapshot = readProjectSnapshot(id)
   return snapshot && !snapshot.fromBackup ? snapshot.file : null
+}
+
+/** The physical original, not openProject's fallback/reconciled view. Never
+ * clear a pending journal as part of claiming a proved rollback. Capture the
+ * same lock as a writer so partial writes and index races cannot pass. */
+export function captureProjectRollbackWitness(id: string, graphVersion: number): string | null {
+  let release: (() => void) | undefined
+  let releaseRecovery: (() => void) | undefined
+  const stat = (p: string): Stats | undefined => {
+    try { return lstatSync(p) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+  }
+  try {
+    // The same order as recovery-copy application and project deletion.
+    release = acquireProjectWriteLock(id, false, false)
+    const recovery = acquireProcessLock('project-recovery:' + id)
+    releaseRecovery = () => recovery.release()
+    const path = projectJsonPath(id)
+    const unsettled = ['.batch-rollback', '.restore-tmp', '.bak.restore-tmp',
+      '.batch-rollback.restore-tmp', '.local-recovery', '.local-recovery.tmp']
+    if (unsettled.some(suffix => !!stat(path + suffix))) return null
+    // A directory at the temporary-file path can be the actual write failure
+    // (never a promotable snapshot). A surviving file/symlink is not proof of
+    // a settled rollback and must remain unknown, not a known refusal.
+    const pending = stat(path + '.tmp')
+    if (pending && (!pending.isDirectory() || pending.isSymbolicLink())) return null
+    const main = stat(path)
+    if (!main?.isFile() || main.isSymbolicLink()) return null
+    const bytes = readFileSync(path)
+    const file = JSON.parse(bytes.toString('utf-8')) as ProjectFile
+    const index = getDb().prepare(`SELECT p.*, b.token AS rollback_commit_token FROM projects p
+      LEFT JOIN project_batch_commits b ON b.project_id=p.id WHERE p.id=? AND p.deleted=0`).get(id) as (ProjectRow & { rollback_commit_token: string | null }) | undefined
+    if (!validSnapshot(file, id) || file.meta.graphVersion !== graphVersion ||
+        index?.graph_version !== graphVersion) return null
+    const backup = stat(path + '.bak')
+    if (backup && (!backup.isFile() || backup.isSymbolicLink())) return null
+    const backupBytes = backup ? readFileSync(path + '.bak') : undefined
+    if (backupBytes && !validSnapshot(JSON.parse(backupBytes.toString('utf-8')) as ProjectFile, id)) return null
+    const digest = (input: Buffer): string => createHash('sha256').update(input).digest('hex')
+    return digest(Buffer.from(JSON.stringify([digest(bytes), backupBytes ? digest(backupBytes) : null, index])))
+  } catch {
+    return null
+  } finally {
+    try { releaseRecovery?.() } finally { release?.() }
+  }
 }
 
 /**
@@ -887,6 +1005,77 @@ export function saveProjectGraphBatch(
   }
 }
 
+// V07: the renderer may still be idle when a durable run has already claimed its
+// pinned binding. Detect binding changes, not unrelated edits to a busy instance.
+function changedCompositeBindings(before: ProjectFile['nodes'], after?: unknown[]): string[] {
+  if (!after) return []
+  const composites = before.filter((n) => n.type === 'composite')
+  if (!composites.length) return []
+  const old = new Map(composites.map((n) => [n.id, n]))
+  const result: string[] = []
+  for (const n of after as ProjectFile['nodes']) {
+    const prev = n.type === 'composite' ? old.get(n.id) : undefined
+    if (!prev) continue
+    const config = (node: typeof n): string | undefined =>
+      typeof node.params?.config === 'string' ? node.params.config : undefined
+    const previousConfig = config(prev)
+    const nextConfig = config(n)
+    // A nonempty explicit config is authoritative; its renderer cache is not.
+    if (previousConfig === nextConfig && previousConfig?.trim() && !/^\{\s*\}$/.test(previousConfig.trim())) continue
+    const a = readCompositeCanvasBinding(previousConfig, prev.meta)
+    const b = readCompositeCanvasBinding(nextConfig, n.meta)
+    const key = (binding: typeof a): string =>
+      binding?.kind === 'inline'
+        ? 'inline:' + canonicalCompositeJson(binding.manifest)
+        : JSON.stringify(binding?.ref ?? null)
+    if (key(a) !== key(b)) result.push(n.id)
+  }
+  return result
+}
+
+function assertPinnedBindingsAvailable(projectId: string, ids: readonly string[]): void {
+  for (const nodeId of ids) {
+    if (compositeInstanceHasActiveRun(projectId, nodeId)) throw new Error('COMPOSITE_INSTANCE_BUSY')
+  }
+}
+
+/** Keep a version change invisible until BOTH its file and its admission check commit.
+ * Reuse the batch journal's original snapshot and durable commit marker. Plain edits
+ * deliberately retain their original hard-crash semantics (the last promoted file).
+ * An enclosing batch already owns its own journal and transaction. */
+function stageRebinding(id: string, rebindings: readonly string[], original: ProjectFile): string | null {
+  if (!rebindings.length || getDb().inTransaction) return null
+  const token = nanoid()
+  stageBatchSnapshot(projectJsonPath(id), token, original)
+  return token
+}
+
+function finishRebinding(id: string, token: string | null, committed: boolean): void {
+  if (!token) return
+  try {
+    resolveBatch(id, projectJsonPath(id))
+  } catch (error) {
+    // A committed snapshot remains readable and the next writer retries cleanup.
+    // Incomplete rollback is never reported as a successful save.
+    if (!committed) throw new ProjectSaveStorageError('update-db', false, true, error)
+  }
+}
+
+function commitGraphIndex(id: string, now: number, nextVersion: number, rebindings: readonly string[],
+  token: string | null, verify?: () => void): void {
+  const db = getDb()
+  const update = (): void => {
+    assertPinnedBindingsAvailable(id, rebindings)
+    if (token) db.prepare(
+      'INSERT INTO project_batch_commits(project_id,token) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET token=excluded.token'
+    ).run(id,token)
+    verify?.()
+    db.prepare('UPDATE projects SET updated_at = ?, graph_version = ? WHERE id = ?').run(now, nextVersion, id)
+  }
+  if (!rebindings.length || db.inTransaction) update()
+  else db.transaction(update).immediate()
+}
+
 function saveProjectUnlocked(input: {
   id: string
   tldrawSnapshot?: unknown
@@ -907,6 +1096,9 @@ function saveProjectUnlocked(input: {
     throw new GraphVersionConflictError(input.expectedGraphVersion, file.meta.graphVersion)
   }
 
+  const rebindings = changedCompositeBindings(file.nodes, input.graph?.nodes)
+  assertPinnedBindingsAvailable(input.id, rebindings)
+  const token = stageRebinding(input.id, rebindings, file)
   if (input.tldrawSnapshot !== undefined) file.tldrawSnapshot = input.tldrawSnapshot
   // 顺手把工作台可见集归一化后落盘：打开旧项目时内存里已经迁移过，这里保证下一次
   // 保存会把「补入的新节点 + 节点集版本号」写回文件，而不是永远停在旧快照上。
@@ -924,12 +1116,15 @@ function saveProjectUnlocked(input: {
   const now = Date.now()
   file.meta = { ...file.meta, graphVersion: nextVersion, updatedAt: now }
 
-  writeProjectSnapshot(input.id, file, loaded.fromBackup, () => {
-    verify?.(file)
-    getDb()
-      .prepare('UPDATE projects SET updated_at = ?, graph_version = ? WHERE id = ?')
-      .run(now, nextVersion, input.id)
-  })
+  let committed = false
+  try {
+    writeProjectSnapshot(input.id, file, loaded.fromBackup, () => {
+      commitGraphIndex(input.id, now, nextVersion, rebindings, token, verify ? () => verify(file) : undefined)
+    })
+    committed = true
+  } finally {
+    finishRebinding(input.id, token, committed)
+  }
 
   return { graphVersion: nextVersion }
 }
@@ -961,6 +1156,9 @@ export async function saveProjectAsync(input: {
       throw new GraphVersionConflictError(input.expectedGraphVersion, file.meta.graphVersion)
     }
 
+    const rebindings = changedCompositeBindings(file.nodes, input.graph?.nodes)
+    assertPinnedBindingsAvailable(input.id, rebindings)
+    const token = stageRebinding(input.id, rebindings, file)
     if (input.tldrawSnapshot !== undefined) file.tldrawSnapshot = input.tldrawSnapshot
     if (file.workspaceProfile !== undefined) {
       file.workspaceProfile =
@@ -976,11 +1174,15 @@ export async function saveProjectAsync(input: {
     const now = Date.now()
     file.meta = { ...file.meta, graphVersion: nextVersion, updatedAt: now }
 
-    await writeProjectSnapshotAsync(input.id, file, loaded.fromBackup, () => {
-      getDb()
-        .prepare('UPDATE projects SET updated_at = ?, graph_version = ? WHERE id = ?')
-        .run(now, nextVersion, input.id)
-    })
+    let committed = false
+    try {
+      await writeProjectSnapshotAsync(input.id, file, loaded.fromBackup, () => {
+        commitGraphIndex(input.id, now, nextVersion, rebindings, token)
+      })
+      committed = true
+    } finally {
+      finishRebinding(input.id, token, committed)
+    }
 
     return { graphVersion: nextVersion }
   } finally {

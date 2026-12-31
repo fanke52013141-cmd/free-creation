@@ -51,6 +51,8 @@ export type RequestWorkflowInputs = (request: {
 export interface WorkflowInputOptions {
   onExternalCommit?: import('@shared/agent-access/verify').RecordExternalCommit
   /** The detached run already acknowledged its own project save. */
+  onBackgroundGenerationCommitted?: () => void
+  /** @deprecated Use the generation-wide receipt. */
   onBackgroundImageCommitted?: () => void
   /** External task cancellation is scoped to its own run, never the global toolbar. */
   abortSignal?: AbortSignal

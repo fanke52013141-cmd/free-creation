@@ -4,6 +4,7 @@ import Database from 'better-sqlite3'
 const fixture = vi.hoisted(() => ({ db: null as unknown as Database.Database }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => fixture.db }))
 
+import { executeCompositeRunResumeOp } from '../src/main/agent-access/composite-run-ops'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import {
   createCompositeRun,
@@ -43,6 +44,30 @@ function setup() {
 }
 
 describe('AF-07 composite human wait / resume', () => {
+  it('F15 standalone resume cannot claim the waiting child of the original Agent Flow command', async () => {
+    const db = setup()
+    const projectId = 'owned-project'
+    db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES(?,?,0,0)').run(projectId,'isolated')
+    db.prepare('INSERT INTO flow_command_tasks(project_id,task_id,agent_node_id,max_steps) VALUES(?,?,?,1)')
+      .run(projectId,'owner-task','parent-flow')
+    // Synthetic saved interrupted fixture; no real approval or provider.
+    db.prepare(`INSERT INTO flow_commands(project_id,command_id,signature,command_json,target_node_id,task_id,
+      lease_id,owner_session,run_id,state,receipt_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)`)
+      .run(projectId,'parent-command','synthetic','{}','owned-instance','owner-task','lease','test','owner-run','completed','{}')
+    createCompositeRun({
+      id:'child',projectId,capabilityId:'cap-1',capabilityVersion:'1.0.0',
+      contentHash:'sha256:'+'a'.repeat(64),instanceNodeId:'owned-instance',parentRunId:'owner-run'
+    })
+    expect(waitCompositeRun({runId:'child',stepKey:'human-node'})).toBe(true)
+    const before = getCompositeRun('child')
+    const run = vi.fn(async()=>({graphVersion:1}))
+    const context = {activeProjectId:()=>projectId,desktop:{probeWorkbench:async()=>true,run,ask:vi.fn()}}
+    await expect(executeCompositeRunResumeOp(context,{runId:'child'}))
+      .rejects.toMatchObject({code:'PARENT_RESUME_REQUIRED'})
+    expect(run).not.toHaveBeenCalled()
+    expect(getCompositeRun('child')).toEqual(before)
+  })
+
   it('停等：运行转 waiting-input 并开放人工等待', () => {
     setup()
     expect(waitCompositeRun({ runId: 'run-1', stepKey: 'human-node' })).toBe(true)

@@ -12,7 +12,7 @@
  * 本脚本结束时再调 archive-acceptance-evidence.cjs 归档到 docs。
  */
 const { spawnSync } = require('node:child_process')
-const { existsSync } = require('node:fs')
+const { existsSync, mkdtempSync } = require('node:fs')
 const { join } = require('node:path')
 
 const root = process.cwd()
@@ -57,6 +57,15 @@ if (!existsSync(join(root, 'out', 'main', 'local-agent.js'))) {
   process.exit(2)
 }
 
+// The fast plan's two real MCP producers and its archival must use *this*
+// invocation, never the historical repository-wide qa/ tree. No cloning or
+// refreshing an earlier report can satisfy the fresh-output requirement.
+const batchRoot = fast && process.env.CANVAS_QA_OUTPUT_ROOT
+  ? mkdtempSync(require('./qa-output.cjs').qaOutputPath('acceptance-batches/run-')) : null
+const batchNames = { protocol:'mcp-acceptance', optimizations:'optimizations-abc' }
+const childEnv={...process.env}
+delete childEnv.CANVAS_ACCEPTANCE_BATCH_ROOT
+if(batchRoot) childEnv.CANVAS_ACCEPTANCE_BATCH_ROOT=batchRoot
 const results = []
 let failed = 0
 for (const entry of selected) {
@@ -78,12 +87,14 @@ for (const entry of selected) {
   console.log(`\n=== 验收 ${entry.name} (${entry.script}) ===`)
   const child = spawnSync(process.execPath, [join(root, entry.script)], {
     cwd: root,
-    env: { ...process.env },
+    env: childEnv,
     stdio: 'inherit',
     timeout: entry.timeout,
     windowsHide: true
   })
-  const ok = child.status === 0
+  const fresh = !batchRoot || existsSync(join(batchRoot,batchNames[entry.name],'report.json'))
+  const ok = child.status === 0 && fresh
+  if(!fresh) console.error('ACCEPTANCE_CURRENT_BATCH_REPORT_MISSING: '+entry.name)
   if (!ok) failed += 1
   results.push({ name: entry.name, ok, status: child.status })
 }
@@ -107,7 +118,11 @@ const passed = results.filter((result) => result.ok && !result.skipped).length
 // 归档证据（qa/ 被忽略，证据要进 docs）
 const archive = join(root, 'scripts', 'archive-acceptance-evidence.cjs')
 if (existsSync(archive)) {
-  spawnSync(process.execPath, [archive], { cwd: root, stdio: 'inherit', windowsHide: true })
+  const archived = spawnSync(process.execPath, [archive], { cwd: root, env:childEnv, stdio: 'inherit', windowsHide: true })
+  if (archived.status !== 0 || archived.error) {
+    console.error('ACCEPTANCE_EVIDENCE_ARCHIVE_FAILED')
+    process.exit(1)
+  }
 }
 
 console.log(`\n${passed}/${executed} 个验收批次通过，${skipped} 个可选批次跳过`)

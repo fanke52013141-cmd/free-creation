@@ -225,8 +225,11 @@ describe('portable immutable Flow assets and graph references', () => {
   it.each(['image', 'video', 'audio'] as const)(
     'round trips fixed %s bytes, ports, snapshot and result with fresh media/version identities',
     (kind) => {
-      const f = mediaFixture(kind),
-        bundle = exportProject('source', join(state.root, 'portable')).path
+      const f = mediaFixture(kind)
+      // Real placement records an owner; omitting it hid the broken imported preview.
+      f.shape.meta.flowAssetProjectId = f.file.meta.id
+      writeFileSync(join(state.root, 'source', 'project.json'), JSON.stringify(f.file))
+      const bundle = exportProject('source', join(state.root, 'portable')).path
       const meta = importProject(bundle),
         file = JSON.parse(
           readFileSync(join(state.root, meta.id, 'project.json'), 'utf8')
@@ -237,6 +240,7 @@ describe('portable immutable Flow assets and graph references', () => {
       const ref = JSON.parse(String(shape.meta.flowAssetRef)),
         pinned = JSON.parse(String(shape.meta.pinnedOutput)).outputs[f.port]
       const version = new FlowAssetStore(state.db!, () => file).resolveInputs(meta.id, [ref])[0]
+      expect(shape.meta.flowAssetProjectId).toBe(meta.id)
       expect(ref.versionId).not.toBe(f.ref.versionId)
       expect(pinned).toEqual(version.value)
       expect(pinned.mediaId).not.toBe(f.value.mediaId)
@@ -251,6 +255,22 @@ describe('portable immutable Flow assets and graph references', () => {
       expect(exportProject(meta.id, join(state.root, 'again')).missingMediaCount).toBe(0)
     }
   )
+  it('does not legitimize a fixed card that declares a different project owner', () => {
+    const { file, shape } = fixture()
+    const rows = exportFlowVersions(state.db!, file.meta.id)
+    shape.meta.flowAssetProjectId = 'foreign-project'
+    expect(() => prepareFlowImport(file, rows, 'target')).toThrow('FLOW_TRANSFER_OWNER_MISMATCH')
+  })
+
+  it('binds a legacy fixed card without an owner only after validating its bundled version', () => {
+    const { file } = fixture()
+    const rows = exportFlowVersions(state.db!, file.meta.id)
+    const imported = prepareFlowImport(file, rows, 'target')
+    const snapshot = imported.file.tldrawSnapshot as {store:Record<string,{meta:Record<string,unknown>}>}
+    expect(snapshot.store[imported.file.nodes[0].id].meta.flowAssetProjectId).toBe('target')
+    expect(imported.rows[0].project_id).toBe('target')
+  })
+
   it('rejects a portable audio version missing its mandatory content digest', () => {
     mediaFixture('audio', false)
     expect(() => exportProject('source', join(state.root, 'invalid-audio'))).toThrow(

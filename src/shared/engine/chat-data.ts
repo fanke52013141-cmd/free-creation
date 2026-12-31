@@ -13,7 +13,26 @@ export interface ChatDocument {
  * application store.  That keeps the currently selected conversation, its
  * history and its output reproducible when a project is reopened or exported.
  */
+export type ChatOutputPolicy =
+  | { mode: 'auto'; sessionId: string; versionId: string }
+  | { mode: 'frozen'; sessionId: string; versionId: string; index: number; content: string }
+
+/** Read only the new per-session record. Old delivery fields never grant output authority. */
+function outputPolicyFrom(value: unknown, owner: string): ChatOutputPolicy | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const p = value as Record<string, unknown>
+  if (p.sessionId !== owner || typeof p.versionId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(p.versionId)) return undefined
+  const ref = { sessionId: owner, versionId: p.versionId }
+  if (p.mode === 'auto') return { mode: 'auto', ...ref }
+  if (p.mode === 'frozen' && typeof p.index === 'number' && Number.isSafeInteger(p.index) &&
+      p.index >= 0 && typeof p.content === 'string' && p.content.trim())
+    return { mode: 'frozen', ...ref, index: p.index, content: p.content }
+  return undefined
+}
+
 export interface ChatConversation {
+  outputPolicy?: ChatOutputPolicy
   id: string
   title: string
   messages: ChatMessage[]
@@ -191,9 +210,11 @@ function conversationsFrom(value: unknown): ChatConversation[] {
       return []
     }
     ids.add(conversation.id)
+    const outputPolicy = outputPolicyFrom(conversation.outputPolicy, conversation.id)
     return [
       {
         id: conversation.id,
+        ...(outputPolicy ? { outputPolicy } : {}),
         title: conversation.title || '未命名会话',
         messages: messagesFrom(conversation.messages),
         ...(Array.isArray(conversation.documents)
@@ -428,11 +449,40 @@ export function isCompletedChatReply(message?: ChatMessage): boolean {
   )
 }
 
-/** 输出当前会话最近完成的回复。 */
+export type ChatOutputChange =
+  | { action: 'chat.output.freeze'; sessionId: string; index: number; expectedUpdatedAt: number; expectedVersion: string | null }
+  | { action: 'chat.output.auto'; sessionId: string; expectedVersion: string }
+
+/** GUI and graph.patch use the same CAS on the currently selected conversation.
+ * Keep policy revisions separate from message revisions: switching the output during
+ * generation must neither overwrite the snapshot nor invalidate the incoming reply.
+ * Auto keeps a fresh token, so a delayed pre-freeze request cannot replay after thaw.
+ */
+export function changeChatOutput(data: ChatData, change: ChatOutputChange): ChatData | null {
+  const active = activeChatConversation(data)
+  const prior = active.outputPolicy
+  if (active.id !== change.sessionId || (prior?.versionId ?? null) !== change.expectedVersion) return null
+  let policy: ChatOutputPolicy
+  if (change.action === 'chat.output.freeze') {
+    const message = active.messages[change.index]
+    if (active.updatedAt !== change.expectedUpdatedAt || !Number.isSafeInteger(change.index) ||
+        !message || !isCompletedChatReply(message)) return null
+    policy = { mode: 'frozen', sessionId: active.id, versionId: crypto.randomUUID(),
+      index: change.index, content: message.content }
+  } else {
+    if (prior?.mode !== 'frozen') return null
+    policy = { mode: 'auto', sessionId: active.id, versionId: crypto.randomUUID() }
+  }
+  const normalized = sessionized(data)
+  return { ...normalized, conversations: normalized.conversations!.map(item =>
+    item.id === active.id ? { ...item, outputPolicy: policy } : item) }
+}
+
+/** Only an explicit, same-session snapshot replaces the default latest completed answer. */
 export function chatOutputText(data: ChatData): string {
-  return (
-    activeChatConversation(data).messages.slice().reverse().find(isCompletedChatReply)?.content ?? ''
-  )
+  const session = activeChatConversation(data)
+  if (session.outputPolicy?.mode === 'frozen') return session.outputPolicy.content
+  return session.messages.slice().reverse().find(isCompletedChatReply)?.content ?? ''
 }
 
 export function serializeChat(data: ChatData): string {

@@ -34,22 +34,23 @@ function installFakeGateway(reply: string): void {
 
 // W1：可编程的「前 N 次失败」假网关——重试语义需要观察到多次 chatStart。
 let chatStartCalls = 0
-function installFlakyGateway(failTimes: number, failError: string, reply: string): void {
+function installFlakyGateway(failTimes: number, failError: string, reply: string, complete = false): void {
   chatStartCalls = 0
   currentGateway = {
     chatStart: vi.fn().mockImplementation(async () => {
       chatStartCalls += 1
-      return { ok: true, data: { taskId: 'task-1' } }
+      return { ok: true, data: { taskId: 'task-' + chatStartCalls } }
     }),
     chatCancel: vi.fn().mockResolvedValue({ ok: true, data: true }),
     onEvent: vi.fn((cb) => {
       setTimeout(() => {
         // chatStart 的微任务先于 setTimeout(0) 完成，此时计数已含本次调用
-        if (chatStartCalls <= failTimes) {
-          cb({ kind: 'chat-error', taskId: 'task-1', error: failError })
+        const taskId = 'task-' + chatStartCalls
+        if (chatStartCalls <= failTimes && !complete) {
+          cb({ kind: 'chat-error', taskId, error: failError })
         } else {
-          cb({ kind: 'chat-delta', taskId: 'task-1', text: reply })
-          cb({ kind: 'chat-done', taskId: 'task-1' })
+          cb({ kind: 'chat-delta', taskId, text: chatStartCalls <= failTimes ? (failError === '模型返回为空' ? '' : failError) : reply })
+          cb({ kind: 'chat-done', taskId })
         }
       }, 0)
       return () => {}
@@ -364,7 +365,7 @@ describe('aiProcess 执行器 · 输出模式分支', () => {
 
 describe('aiProcess 执行器 · W1 自动重试', () => {
   it('瞬时失败（模型返回为空）后重试成功 → done，chatStart 共调用 3 次', async () => {
-    installFlakyGateway(2, '模型返回为空', '{"shots":[{"id":"s1"}]}')
+    installFlakyGateway(2, '模型返回为空', '{"shots":[{"id":"s1"}]}', true)
     const config = JSON.stringify({
       modelKey: 'p1::m1',
       mode: 'json',
@@ -372,21 +373,25 @@ describe('aiProcess 执行器 · W1 自动重试', () => {
       retry: { maxRetries: 3, backoffMs: 500 }
     })
     const { ctx, result } = makeCtx(config, textInput('输入'))
+    ctx.confirmCompletedChatRegeneration = vi.fn().mockResolvedValue(true)
     const r = await aiProcessExecutor(ctx)
+    expect(ctx.confirmCompletedChatRegeneration).toHaveBeenCalledTimes(2)
     expect(r.status).toBe('done')
     expect(JSON.parse(result.value as string).data).toEqual({ shots: [{ id: 's1' }] })
     expect(chatStartCalls).toBe(3)
   }, 15000)
 
   it('重试次数用尽仍失败 → failed，原因聚合此前尝试', async () => {
-    installFlakyGateway(99, '模型返回为空', 'irrelevant')
+    installFlakyGateway(99, '模型返回为空', 'irrelevant', true)
     const config = JSON.stringify({
       modelKey: 'p1::m1',
       mode: 'text',
       retry: { maxRetries: 1, backoffMs: 500 }
     })
     const { ctx } = makeCtx(config, textInput('输入'))
+    ctx.confirmCompletedChatRegeneration = vi.fn().mockResolvedValue(true)
     const r = await aiProcessExecutor(ctx)
+    expect(ctx.confirmCompletedChatRegeneration).toHaveBeenCalledTimes(1)
     expect(r.status).toBe('failed')
     expect(r.reason).toContain('模型返回为空')
     expect(chatStartCalls).toBe(2)
@@ -430,5 +435,24 @@ describe('aiProcess 执行器 · 跳过条件', () => {
     const r = await aiProcessExecutor(ctx)
     expect(r.status).toBe('skipped')
     expect(r.reason).toContain('模型')
+  })
+})
+
+describe('V2 R01-R04: evidence, not wording, limits chargeable AI node calls', () => {
+  it.each(['request timeout', 'ECONNRESET', 'HTTP 503', '429', '模型返回的不是合法 JSON','Invalid JSON'])('unknown error %s never resubmits',async reason=>{
+    installFlakyGateway(1,reason,'{"ok":true}')
+    const {ctx,result}=makeCtx(JSON.stringify({modelKey:'p1::m1',mode:'json',jsonSchema:{id:'json.any',version:1},retry:{maxRetries:1,backoffMs:500}}),textInput('fixture'))
+    ctx.confirmCompletedChatRegeneration=vi.fn().mockResolvedValue(true)
+    expect((await aiProcessExecutor(ctx)).status).toBe('failed')
+    expect(ctx.confirmCompletedChatRegeneration).not.toHaveBeenCalled(); expect(chatStartCalls).toBe(1); expect(result.value).toBeNull()
+  })
+  it.each(['no-extra-grant','configured-zero','loop','composite','command'])('matched terminal bad JSON cannot buy a replacement: %s',async host=>{
+    installFlakyGateway(1,'not-json','{"ok":true}',true)
+    const {ctx,result}=makeCtx(JSON.stringify({modelKey:'p1::m1',mode:'json',jsonSchema:{id:'json.any',version:1},retry:{maxRetries:host==='configured-zero'?0:1,backoffMs:500}}),textInput('fixture'))
+    if(host!=='no-extra-grant')ctx.confirmCompletedChatRegeneration=vi.fn().mockResolvedValue(true)
+    if(host==='loop')ctx.iteration={loopId:'l',itemId:'i',itemRunId:'row'}
+    if(host==='command')ctx.flowCommand={projectId:'p1',commandId:'c',leaseId:'l'}
+    if(host==='composite')ctx.compositeRunContext={} as NonNullable<NodeExecutionContext['compositeRunContext']>
+    expect((await aiProcessExecutor(ctx)).status).toBe('failed');expect(chatStartCalls).toBe(1);expect(result.value).toBeNull()
   })
 })

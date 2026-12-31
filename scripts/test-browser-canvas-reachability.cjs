@@ -104,10 +104,32 @@ async function main() {
     await title.fill('长标题与工具栏不应重叠'.repeat(8))
     await title.press('Enter')
     const remove = button('删除背景板')
-    const nameBox = await title.boundingBox()
-    const delBox = await remove.boundingBox()
-    assert.ok(nameBox.x + nameBox.width <= delBox.x)
-    await page.mouse.click(512, 134)
+    assert.equal(await remove.getAttribute('data-tool'), 'delete-backdrop')
+    assert.ok(await remove.evaluate(el => Boolean(el.closest('.multiselect-toolbar'))))
+    const checkBackdropControls = async () => {
+      const nameBox = await title.boundingBox()
+      const delBox = await remove.boundingBox()
+      assert.ok(nameBox.x + nameBox.width <= delBox.x || delBox.x + delBox.width <= nameBox.x
+        || nameBox.y + nameBox.height <= delBox.y || delBox.y + delBox.height <= nameBox.y,
+        'long title and floating delete control must not overlap: ' + JSON.stringify({nameBox,delBox}))
+      assert.ok(await hit(remove), 'floating delete control intercepted')
+      assert.ok(await hit(title), 'long backdrop title intercepted')
+    }
+    await checkBackdropControls()
+    for (const camera of [{x:0,y:140,z:1}, {x:0,y:0,z:.8}, {x:0,y:0,z:1}]) {
+      await page.evaluate(async camera => {
+        const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+        editor.setCamera(camera, {immediate:true})
+      },camera)
+      // tldraw deliberately swallows input during camera motion. Assert real hit targets
+      // only after the editor renders its documented idle state (not after a fixed delay).
+      await page.locator('.tl-hit-test-blocker.tl-hit-test-blocker__hidden').waitFor({ state: 'attached' })
+      await checkBackdropControls()
+      if (camera.y === 140)
+        assert.equal(await remove.evaluate(el => el.closest('.multiselect-toolbar').style.translate),'',
+          'a non-overlapping board must keep the original toolbar position')
+    }
+    await title.click()
     assert.equal(await title.count(), 1)
     assert.ok(await title.evaluate((el) => document.activeElement === el))
     await remove.click()

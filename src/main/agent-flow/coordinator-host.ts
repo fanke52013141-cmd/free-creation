@@ -1,3 +1,16 @@
+import { planSelectiveRefresh, approvedRefreshWave, type RefreshScopePlan } from '../../shared/agent-flow/selective-refresh-scope'
+import { assertRefreshAdmission, fingerprintRefreshAdmission, verifyRefreshPreviewTicket, type RefreshAdmissionFacts, type RefreshPreviewTicket } from './selective-refresh-admission'
+import { RefreshInputSchema, RefreshOperationSchema, RefreshResumeHumanSchema, type RefreshInput, type RefreshOperation, type RefreshAuthority, type RefreshAuthorityAction, type SelectiveRefreshResult, type RefreshQuote } from './selective-refresh-host-contract'
+import { authorizeSelectiveRefresh } from './selective-refresh-authority'
+import { withSelectiveReviewLease } from './selective-review-lease'
+import { hasProjectedRefreshOrigin } from './selective-refresh-origin'
+import { captureHistoricalRefreshInputs } from './selective-refresh-history'
+import { verifiedRefreshOutput } from './selective-refresh-proof'
+import { supportedRefreshAgent, verifiedRefreshAgentOutput, isRefreshCollaborative, verifiedRefreshAgentWait, textRefreshReview, exactSelectiveRework, selectiveReviewRequest } from './selective-refresh-agent'
+import { supportedRefreshHuman, verifiedRefreshHumanWait, verifiedRefreshHumanOutput } from './selective-refresh-human'
+import { isStageWorkspaceEnabled, type StageWorkspacePrincipal } from './stage-workspace-host'
+import { NodeExecuteCommandSchema, type FlowCommandReceipt } from '../../shared/agent-flow/commands'
+import { compositeDefaultInputValue } from '../../shared/composite/public-values'
 import { findCompositeCommandWait } from './composite-target'
 import { hasBoundHumanSubmission } from '../../shared/agent-flow/human-task-submission'
 import { prepareHumanTaskManifest, verifyHumanTaskWait } from './human-task-input'
@@ -8,6 +21,14 @@ import {
 } from './human-task-recovery'
 import type Database from 'better-sqlite3'
 import { graphCanvasVersion } from './graph-canvas-version'
+import { MethodSelectionSchema,MethodStartSchema,selectReusableMethod,type MethodSelection,type ReusableMethodBinding } from './method-reuse'
+import { readStageRevisionProject,withPinnedMethodProject } from '../store/projects.repo'
+type TrustedMethodStart = { selector:MethodSelection; binding?:ReusableMethodBinding }
+function methodStartDigestInput(input:FlowAgentRun,method?:TrustedMethodStart):FlowAgentRun {
+  // Only this main-owned entry can attach the exact definition pin to start identity.
+  return method ? Object.assign({},input,{methodSelection:method.selector}) : input
+}
+import { freezePublicationInputs } from '../../shared/agent-flow/publication-route'
 import { createHash } from 'node:crypto'
 import { Annotation, StateGraph, START, END } from '@langchain/langgraph'
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons'
@@ -33,7 +54,10 @@ import {
   type CoordinationDecision,
   type AgentPublication,
   type FlowStageReworkImpact,
-  type ModelIdentity
+  type ModelIdentity,
+  AdoptionQuerySchema,
+  type AdoptionQuery,
+  type AdoptionPreview
 } from '../../shared/agent-flow/coordination'
 import {
   evaluateStageEntry,
@@ -54,6 +78,8 @@ import {
 import { FlowAssetError, type FlowAssetValue } from '../../shared/agent-flow/assets'
 import { readCompositeInstanceManifest } from '../../shared/composite/outputs'
 import {
+  flowNodeCapabilityRef,
+  deriveFlowReviewBindings,
   isDispatchableFlowNodeKind,
   loopBodyInfo,
   resolveFlowNodeDimensions,
@@ -80,7 +106,7 @@ import { compileHostedGraphStage, scopedCompositePublicInputs } from './host-sco
 import { ProfessionalStageGuard } from './professional-stage'
 import { assertScopedReviewBindings } from './scoped-review'
 import { assertScopedExitReceipt, scopedExitRefs } from './scoped-exit-delivery'
-import { assertScopedReviewRecord } from './scoped-review-evidence'
+import { assertScopedReviewRecord, scopedReworkFeedback } from './scoped-review-evidence'
 import {
   hostedCommandInputs,
   routedInputEdgeIdsByReceiver,
@@ -105,7 +131,7 @@ import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-output
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { projectSemanticRevision } from './command-intent'
 import { stopAgentVideos } from './video-tasks'
-import { FlowReviewStore, reviewBinding } from './review-store'
+import { FlowReviewStore, reviewBinding, reviewDigest } from './review-store'
 import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
 import {
   CoordinatorReviews,
@@ -153,6 +179,12 @@ export class FlowCoordinatorHost {
   private readonly assets: FlowAssetStore
   private readonly active = new Map<string, AbortController>()
   private readonly activeRequests = new WeakMap<AbortController, string>()
+  private readonly refreshPreviews = new Map<string,{input:RefreshInput;actorDigest:string;intentDigest:string;
+    ticket:RefreshPreviewTicket;plan:RefreshScopePlan;quote:RefreshQuote}>()
+  private readonly refreshPending = new Set<string>()
+  /** Ephemeral main-only effect guard; a crash never restores model/tool send permission. */
+  private readonly refreshAgentEffects = new Map<string,{nodeId:string;taskId:string;check:()=>ProjectFile}>()
+
   private readonly terminalEvents = new Set<string>()
   private readonly reviews: CoordinatorReviews
   private readonly professional: ProfessionalStageGuard
@@ -284,6 +316,1040 @@ export class FlowCoordinatorHost {
       throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'coordination')
     return file
   }
+  private refreshKey(input: RefreshOperation): string {
+    return canonicalFlowJson([input.projectId, input.runId, input.operationId])
+  }
+  private refreshRun(input: RefreshOperation, authority: RefreshAuthority): CoordinationRun {
+    const run = this.store.byTask(input.projectId, input.runId)
+    if (
+      !run ||
+      run.nodeId !== input.coordinatorId ||
+      this.store.latest(input.projectId, input.coordinatorId)?.taskId !== input.runId
+    )
+      throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED', 'selective-refresh')
+    if (
+      this.db
+        .prepare('SELECT value FROM settings WHERE key=?')
+        .pluck()
+        .get('stageWorkspaceV1:' + run.projectId) !== 'true'
+    )
+      throw new AgentRuntimeError('WORKSPACE_FORBIDDEN', 'selective-refresh')
+    this.refreshFile(run,authority)
+    return run
+  }
+  private refreshFile(run: CoordinationRun, authority: RefreshAuthority): ProjectFile {
+    if(!this.isActive(run.projectId))throw new AgentRuntimeError('FLOW_PROJECT_INACTIVE','selective-refresh')
+    const file=authority.readSavedProject(run.projectId)
+    if(!file||file.meta.id!==run.projectId)
+      throw new AgentRuntimeError('FLOW_REFRESH_SAVED_AUTHORITY_REQUIRED','selective-refresh')
+    if(scopeRevision(file,run.scopeIds,run.reviews)!==run.scopeRevision)
+      throw new AgentRuntimeError('FLOW_REVISION_CONFLICT','selective-refresh')
+    return file
+  }
+  private refreshActor(
+    input: RefreshOperation,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority,
+    scope: readonly string[],
+    action: RefreshAuthorityAction
+  ) {
+    return authorizeSelectiveRefresh(authority,principal,input,scope,action)
+  }
+  private refreshProjected(run: CoordinationRun,authority:RefreshAuthority): boolean {
+    return run.code==='FLOW_STAGE_REFRESH_REQUIRED' && hasProjectedRefreshOrigin(this.db,run,this.refreshFile(run,authority),this.assets)
+  }
+  private refreshRouting(run: CoordinationRun,authority:RefreshAuthority) {
+    const graph = run.config.graph
+    if (run.config.executionMode !== 'graph' || graph?.inputProtocol !== 'scoped-v2')
+      throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_UNSUPPORTED', 'selective-refresh')
+    const file = this.refreshFile(run,authority)
+    const business = flowBusinessGraph(graph)
+    const iterations = { ...(run.loopIterations ?? {}) }
+    const snapshot = this.graphRoutingSnapshot(run, loopBodyInfo(business), iterations)
+    const readFacts = {
+      stageFacts: snapshot.facts,
+      executionSkipped: snapshot.executionSkipped,
+      loopIterations: iterations,
+      isRequiredInput: this.requiredGraphInput(file, business)
+    }
+    return { graph: business, file, iterations, snapshot, readFacts }
+  }
+  /** A bounded standalone deterministic text loop, not permission to run the rest of the graph. */
+  private isRefreshTextLoop(graph:FlowGraph,file:ProjectFile,n:FlowNode):boolean {
+    const cap=flowNodeCapabilityRef(n),physical=file.nodes.find(x=>x.id===n.nodeId)
+    if(graph.inputProtocol!=='scoped-v2'||n.kind!=='capability'||n.toolOf||!n.loop||n.loop.body||
+      n.professional||n.inputs||!n.scopedInputs||resolveFlowNodeDimensions(n).decider!=='none'||
+      !n.loop.exitCondition.every(c=>c.kind==='output-field'&&c.stageKey===n.nodeId)||
+      [...loopBodyInfo(graph).values()].some(b=>b.body.has(n.nodeId))||
+      graph.nodes.some(r=>r.kind==='review'&&deriveFlowReviewBindings(graph,r).responsibleNodeId===n.nodeId)||
+      physical?.type!=='processor'||physical.contractVersion!==1||cap?.kind!=='node'||
+      cap.version!=='1'||!['text-pass','text-template'].includes(cap.id))return false
+    const saved=shape(file,n.nodeId)
+    try{return saved.props.nodeType==='processor'&&JSON.parse(String(saved.props.config)).operation===
+      (cap.id==='text-pass'?'pass':'template')}catch{return false}
+  }
+  private refreshFacts(
+    input: RefreshInput,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority,
+    action: 'preview' | 'apply'
+  ) {
+    const run = this.refreshRun(input,authority)
+    const selectedAuth = this.refreshActor(input,principal,authority,input.selectedNodeIds,action)
+    const routing = this.refreshRouting(run,authority)
+    const plan = planSelectiveRefresh(
+      { kind: 'graph', graph: routing.graph },
+      run.stageRefreshRequired ?? [],
+      input.selectedNodeIds,
+      routing.readFacts
+    )
+    // Narrow text scope; a specialist can use only one deterministic private text tool
+    // and every model/tool effect is separately checked. Reviews/loops/human/media remain blocked.
+    for (const id of plan.approvedCandidate) {
+      const n = routing.graph.nodes.find((n) => n.nodeId === id)
+      const physical = routing.file.nodes.find((n) => n.id === id)
+      const inLoop = !!n?.loop || [...loopBodyInfo(routing.graph).values()].some(b=>b.body.has(id))
+      const capability = n?.kind==='capability'&&!n.professional&&resolveFlowNodeDimensions(n).decider==='none'&&
+        !!physical&&['ai-process','processor'].includes(physical.type)
+      const specialist = n?.kind==='agent'&&!!run.config.graph&&supportedRefreshAgent(run.config.graph,routing.file,n)&&
+        (!isRefreshCollaborative(n)||plan.approvedCandidate.length===1)
+      const pairedOwner=run.config.graph?.nodes.find(s=>s.kind==='agent'&&textRefreshReview(run.config.graph!,s)?.nodeId===
+        (n?.kind==='review'?id:plan.selected[0]))
+      const pair=!!pairedOwner&&!!run.config.graph&&plan.selected.length===1&&plan.approvedCandidate.length===2&&
+        plan.approvedCandidate.includes(pairedOwner.nodeId)&&plan.approvedCandidate.includes(plan.selected[0])&&
+        textRefreshReview(run.config.graph,pairedOwner)?.nodeId===plan.selected[0]&&
+        supportedRefreshAgent(run.config.graph,routing.file,pairedOwner)&&
+        run.reviews?.some(r=>r.nodeId===plan.selected[0]&&r.responsibleNodeId===pairedOwner.nodeId&&r.round>=0&&r.round<=(textRefreshReview(run.config.graph!,pairedOwner)?.review?.maxReworks??0)&&r.state==='ready')
+      if(n?.professional?.approval==='ai-review'&&!pair)plan.blockers.push({nodeId:id,code:'FLOW_REFRESH_SCOPE_UNSUPPORTED'})
+      const human = !!n&&plan.approvedCandidate.length===1&&supportedRefreshHuman(routing.file,n)
+      const standaloneLoop=!!n&&plan.approvedCandidate.length===1&&this.isRefreshTextLoop(routing.graph,routing.file,n)
+      if((inLoop&&!standaloneLoop)||(!capability&&!specialist&&!human&&!(n?.kind==='review'&&pair)))
+        plan.blockers.push({nodeId:id,code:'FLOW_REFRESH_SCOPE_UNSUPPORTED'})
+    }
+    // Authorization must cover all necessary predecessors, not only the user's selected targets.
+    const auth = plan.approvedCandidate.length ? this.refreshActor(input,principal,authority,plan.approvedCandidate,action) : selectedAuth
+    if (auth.actorDigest !== selectedAuth.actorDigest)
+      throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+    const uncertain = this.db
+      .prepare(
+        `SELECT 1 FROM flow_commands WHERE project_id=?
+      AND state IN ('pending','unknown') AND (task_id=? OR
+      json_extract(command_json,'$.parentCoordinatorTaskId')=?) LIMIT 1`
+      )
+      .get(run.projectId, run.taskId, run.taskId)
+    const quote = authority.quote(structuredClone(input), structuredClone(plan))
+    const clock = sampleCoordinationClock(run, run.config.graph?.budgets.maxActiveMs, Date.now())
+    const facts: RefreshAdmissionFacts = {
+      projectId: run.projectId,
+      coordinatorId: run.nodeId,
+      runId: run.taskId,
+      runRevision: run.revision,
+      waitRevision: run.waitRevision,
+      scopeRevision: run.scopeRevision,
+      inputVersionDigest: hash([run.stageDeliveries, run.stageRefreshRequired]),
+      authorizationDigest: auth.permission,
+      principalId: auth.actorDigest,
+      operationId: input.operationId,
+      projected: this.refreshProjected(run,authority),
+      pendingRevision: !!run.stageRevision,
+      parentState: run.state,
+      active: this.active.has(taskKey(run)),
+      scopeOwned: run.scopeIds.every((id) => this.store.owner(run.projectId, id) === run.taskId),
+      unresolvedCommand:
+        !!uncertain ||
+        run.children.some(
+          (c) =>
+            !!this.db
+              .prepare(
+                `SELECT 1 FROM flow_commands
+        WHERE project_id=? AND task_id=? AND state IN ('pending','unknown') LIMIT 1`
+              )
+              .get(run.projectId, c.taskId)
+        ),
+      affectedChildActive: run.children.some(
+        (c) =>
+          plan.approvedCandidate.includes(c.nodeId) &&
+          !['completed', 'failed', 'cancelled', 'skipped'].includes(c.state)
+      ),
+      activeReview: (run.reviews ?? []).some((r) =>
+        ['pending', 'human-wait', 'manual-wait'].includes(r.state)
+      ),
+      refreshInProgress: !!run.stageRefresh,
+      manualRounds: (run.revisionOrdinal ?? 0) + (run.reworkRound ?? 0),
+      maxManualRounds: 10,
+      requiredStepClaims: plan.approvedCandidate.reduce((n,id)=>{
+        const stage=routing.graph.nodes.find(x=>x.nodeId===id)
+        return n+(stage?.loop?.maxIterations??1)+
+          (stage?.kind==='review'&&stage.review?.rejectPolicy==='rework' ? 2*Math.max(0,stage.review.maxReworks-(run.reviews?.find(c=>c.nodeId===id)?.round??0)) : 0)
+      },0),
+      availableStepClaims: run.config.maxSteps - run.decisions - (run.controlSteps ?? 0),
+      remainingMs: clock.remainingMs,
+      plan,
+      quote
+    }
+    return { run, facts, auth }
+  }
+  /** Main-only, separate read-only preview. Neither reworkStage nor ordinary Continue admits this intent. */
+  previewSelectiveRefresh(
+    raw: unknown,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority
+  ) {
+    const input = RefreshInputSchema.parse(raw),
+      { facts, auth, run } = this.refreshFacts(input, principal, authority, 'preview')
+    if (run.stageRefreshHistory?.some((r) => r.operationId === input.operationId))
+      throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED', 'selective-refresh')
+    assertRefreshAdmission(facts, Date.now())
+    const key = this.refreshKey(input),
+      digest = hash(input),
+      fingerprint = fingerprintRefreshAdmission(facts)
+    for (const [id, entry] of this.refreshPreviews)
+      if (entry.ticket.expiresAt <= Date.now()) this.refreshPreviews.delete(id)
+    const previous = this.refreshPreviews.get(key)
+    if (!previous && this.refreshPreviews.size >= 64)
+      throw new AgentRuntimeError('AGENT_TASK_BUSY', 'selective-refresh')
+    if (previous && (previous.actorDigest !== auth.actorDigest || previous.intentDigest !== digest))
+      throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED', 'selective-refresh')
+    const ticket = {
+      fingerprint,
+      expiresAt: Math.min(
+        Date.now() + 120000,
+        facts.quote.kind === 'bounded' ? facts.quote.expiresAt : 0
+      )
+    }
+    this.refreshPreviews.set(key, {
+      input,
+      actorDigest: auth.actorDigest,
+      intentDigest: digest,
+      ticket,
+      plan: structuredClone(facts.plan),
+      quote: structuredClone(facts.quote)
+    })
+    return {
+      operationId: input.operationId,
+      plan: structuredClone(facts.plan),
+      quote: structuredClone(facts.quote),
+      expiresAt: ticket.expiresAt
+    }
+  }
+  private refreshReceipt(
+    run: CoordinationRun,
+    op: RefreshOperation,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority,
+    action: RefreshAuthorityAction
+  ): SelectiveRefreshResult | null {
+    const row = run.stageRefreshHistory?.find((r) => r.operationId === op.operationId)
+    if (!row) return null
+    const auth = this.refreshActor(op,principal,authority,row.authorizedScopeNodeIds??row.approvedNodeIds,action)
+    if (row.actorDigest !== auth.actorDigest)
+      throw new AgentRuntimeError('WORKSPACE_FORBIDDEN', 'selective-refresh')
+    const { actorDigest: _actor, intentDigest: _intent, authorizedScopeNodeIds: _scope,
+      resumedHumanWait:_resumed,historicalInputRefs:_historical,...result } = row
+    void _actor
+    void _intent
+    void _scope
+    void _resumed
+    void _historical
+    return structuredClone(result)
+  }
+  /** Inspecting a known persisted operation is inert and requires its exact scope. */
+  inspectSelectiveRefresh(
+    raw: unknown,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority
+  ): SelectiveRefreshResult | null {
+    const op = RefreshOperationSchema.parse(raw), run = this.refreshRun(op,authority)
+    const previous = this.refreshReceipt(run,op,principal,authority,'inspect')
+    if (previous) return previous
+    const active = run.stageRefresh
+    if (!active || active.operationId !== op.operationId) {
+      this.refreshActor(op,principal,authority,[op.coordinatorId],'inspect')
+      return null
+    }
+    const auth = this.refreshActor(op,principal,authority,active.approvedNodeIds,'inspect')
+    if (active.actorDigest !== auth.actorDigest)
+      throw new AgentRuntimeError('WORKSPACE_FORBIDDEN', 'selective-refresh')
+    if(active.state==='awaiting_human'){
+      this.proveRefreshHumanWait(run,authority,op)
+      return this.humanRefreshWaitResult(run)
+    }
+    return {
+      operationId: active.operationId,
+      state: 'recovery_required',
+      approvedNodeIds: [...active.approvedNodeIds],
+      completed: structuredClone(active.completed),
+      retainedStale: [...(run.stageRefreshRequired ?? [])],
+      code: this.active.has(taskKey(run)) ? 'AGENT_TASK_BUSY' : 'FLOW_REFRESH_RECOVERY_REQUIRED'
+    }
+  }
+  /**
+   * Main adapter must pass its authenticated principal and native confirmation implementation.
+   * This method never reads humanConfirmed / accepted / a cost quote from the wire.
+   */
+  async applySelectiveRefresh(
+    raw: unknown,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority
+  ): Promise<SelectiveRefreshResult> {
+    const op = RefreshOperationSchema.parse(raw), run = this.refreshRun(op,authority)
+    const previous = this.refreshReceipt(run,op,principal,authority,'apply')
+    if (previous) return previous
+    if (run.stageRefresh) {
+      const active = run.stageRefresh
+      if(active.operationId===op.operationId&&active.state==='awaiting_human'){
+        const read=this.refreshActor(op,principal,authority,active.approvedNodeIds,'inspect')
+        if(read.actorDigest!==active.actorDigest||read.permission!==active.authorizationDigest)
+          throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+        this.proveRefreshHumanWait(run,authority,op)
+        return this.humanRefreshWaitResult(run)
+      }
+      const auth = this.refreshActor(op,principal,authority,active.approvedNodeIds,'apply')
+      if(active.actorDigest !== auth.actorDigest)
+        throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED', 'selective-refresh')
+    }
+    const key = this.refreshKey(op),
+      preview = this.refreshPreviews.get(key),
+      parentKey = taskKey(run)
+    if (!preview) throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED', 'selective-refresh')
+    const auth = this.refreshActor(op,principal,authority,preview.plan.approvedCandidate,'apply')
+    if (preview.actorDigest !== auth.actorDigest)
+      throw new AgentRuntimeError('WORKSPACE_FORBIDDEN', 'selective-refresh')
+    if (this.refreshPending.has(parentKey))
+      throw new AgentRuntimeError('AGENT_TASK_BUSY', 'selective-refresh')
+    this.refreshPending.add(parentKey)
+    try {
+      verifyRefreshPreviewTicket(
+        preview.ticket,
+        this.refreshFacts(preview.input, principal, authority, 'apply').facts,
+        Date.now()
+      )
+      const allowed = await authority.confirm({
+        request: structuredClone(preview.input),
+        scope: structuredClone(preview.plan),
+        quote: structuredClone(preview.quote)
+      })
+      if (!allowed) {
+        // Native refusal is a durable, inert receipt. Its exact *reviewed* scope is
+        // retained privately for replay authentication, not presented as approved execution.
+        const cancelled=this.db.transaction(()=>{
+          const latest=this.refreshRun(op,authority)
+          const existing=latest.stageRefreshHistory?.find(r=>r.operationId===op.operationId)
+          if(existing)return this.refreshReceipt(latest,op,principal,authority,'apply')!
+          if(latest.stageRefresh?.operationId===op.operationId)
+            throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED','selective-refresh')
+          const result:SelectiveRefreshResult={operationId:op.operationId,state:'cancelled',
+            approvedNodeIds:[],completed:[],retainedStale:[...(latest.stageRefreshRequired??[])]}
+          latest.stageRefreshHistory=[...(latest.stageRefreshHistory??[]),{
+            ...result,actorDigest:auth.actorDigest,intentDigest:preview.intentDigest,
+            authorizedScopeNodeIds:[...preview.plan.approvedCandidate]}]
+          this.store.save(latest,false)
+          return result
+        }).immediate()
+        this.refreshPreviews.delete(key)
+        return cancelled
+      }
+      const admitted = this.db
+        .transaction(() => {
+          const current = this.refreshFacts(preview.input, principal, authority, 'apply')
+          verifyRefreshPreviewTicket(preview.ticket, current.facts, Date.now())
+          if(current.auth.actorDigest !== auth.actorDigest)
+            throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+          const r = current.run,
+            quote = current.facts.quote
+          if (quote.kind !== 'bounded')
+            throw new AgentRuntimeError('FLOW_REFRESH_COST_UNVERIFIED', 'selective-refresh')
+          const approved = current.facts.plan.approvedCandidate
+          if (current.facts.plan.skipped.length)
+            throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_UNSUPPORTED', 'selective-refresh')
+          // Freeze only proven historical version identities before detaching old routing.
+          // Never copy prior input bodies, model prompts or old authorization.
+          const historicalInputRefs=captureHistoricalRefreshInputs(r,approved,this.assets,this.refreshFile(r,authority))
+          // Do not destroy the old formal versions: only remove stale selected child
+          // bindings from active routing. Their task/ledger records remain immutable.
+          r.children = r.children.filter((c) => !approved.includes(c.nodeId))
+          r.reworkRound = (r.reworkRound ?? 0) + 1
+          for(const id of approved)if(r.config.graph?.nodes.find(n=>n.nodeId===id)?.loop)
+            r.loopIterations={...r.loopIterations,[id]:1}
+          r.stageRefresh = {
+            operationId: op.operationId,
+            actorDigest: auth.actorDigest,
+            intentDigest: preview.intentDigest,
+            admissionDigest: preview.ticket.fingerprint,
+            authorizationDigest: current.facts.authorizationDigest,
+            scopeRevision: r.scopeRevision,
+            selectedNodeIds: current.facts.plan.selected,
+            approvedNodeIds: approved,
+            taskIds: Object.fromEntries(approved.map((id) => {
+              const review=r.reviews?.find(c=>c.nodeId===id)
+              return [id,review?selectiveReviewRequest(r,op.operationId,id,review.round):
+                this.graphStageTaskId(r,id,r.config.graph?.nodes.find(n=>n.nodeId===id)?.loop?1:undefined)]
+            })),
+            completed: [],
+            ...(historicalInputRefs.length?{historicalInputRefs}:{}),
+            ...(r.reviews?.some(c=>approved.includes(c.nodeId))?{
+              initialReviewRound:r.reviews.find(c=>approved.includes(c.nodeId))!.round}:{}),
+            quote,
+            state: 'admitted'
+          }
+          r.state = 'running'
+          r.code = undefined
+          r.paused = false
+          r.waitRevision++
+          r.outputs = []
+          this.store.save(r, false)
+          this.store.event(r, 'refresh:' + hash(op) + ':admitted', 'flow.rework', r.revision)
+          return r
+        })
+        .immediate()
+      this.refreshPreviews.delete(key)
+      return await this.executeAdmittedRefresh(admitted, op, principal, authority, preview.plan)
+    } finally {
+      this.refreshPending.delete(parentKey)
+    }
+  }
+  /** Called only by main desktop runtime. A resumed old task/session cannot obtain permission
+   * just from an admitted node ID. Exact live parent, new task, plan, owner and current quote are checked
+   * before every model request/worker effect; only one owned deterministic tool command is permitted. */
+  assertSelectiveRefreshEffect(snapshot:AgentTaskSnapshot,command?:import('../../shared/agent-flow/commands').NodeExecuteCommand):void {
+    const run=snapshot.coordinatorTaskId?this.store.byTask(snapshot.projectId,snapshot.coordinatorTaskId):null
+    const admission=run?.stageRefresh,effect=run?this.refreshAgentEffects.get(taskKey(run)):undefined
+    if(!run||!admission||!effect||admission.state!=='admitted'||run.state!=='running'||
+      effect.nodeId!==snapshot.agentNodeId||effect.taskId!==snapshot.taskId||
+      admission.taskIds[effect.nodeId]!==effect.taskId||!admission.approvedNodeIds.includes(effect.nodeId)||
+      !run.stageRefreshRequired?.includes(effect.nodeId))
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    const file=effect.check(),graph=run.config.graph,stage=graph?.nodes.find(n=>n.nodeId===effect.nodeId)
+    const child=run.children.findLast(c=>c.nodeId===effect.nodeId)
+    if(!graph||!stage||!supportedRefreshAgent(graph,file,stage)||!child||child.taskId!==effect.taskId||
+      !child.effectiveInputPlan||snapshot.effectiveInputPlan?.hash!==child.effectiveInputPlan.hash||
+      snapshot.semanticRevision!==projectSemanticRevision(file)||
+      !exactSelectiveRework({db:this.db,run,file,assets:this.assets,nodeId:stage.nodeId,taskId:child.taskId},snapshot)||
+      snapshot.config.interactionMode!==(isRefreshCollaborative(stage)?'collaborative':'autonomous')||
+      (isRefreshCollaborative(stage)&&canonicalFlowJson(snapshot.humanGatePolicy?.allowed)!==canonicalFlowJson(['approve']))||
+      snapshot.targets.length!==1||snapshot.targets[0].nodeId!==stage.allowedNodeIds![0])
+      throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+    const review=textRefreshReview(graph,stage)
+    if(review&&(admission.approvedNodeIds.length!==2||!admission.approvedNodeIds.includes(review.nodeId)||
+      admission.selectedNodeIds.length!==1||admission.selectedNodeIds[0]!==review.nodeId))
+      throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+    if(command){
+      const target=stage.allowedNodeIds![0],plan=hostedCommandInputs(child.effectiveInputPlan,target)
+      if(command.projectId!==run.projectId||command.taskId!==child.taskId||command.agentNodeId!==effect.nodeId||
+        command.targetNodeId!==target||command.contractVersion!==1||command.expectedSemanticRevision!==snapshot.semanticRevision||
+        command.effectiveInputPlanHash!==child.effectiveInputPlan.hash||
+        canonicalFlowJson(command.inputs)!==canonicalFlowJson(plan.inputs)||
+        canonicalFlowJson(command.routedInputEdgeIds??null)!==canonicalFlowJson(plan.routedInputEdgeIds))
+        throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+      const rows=this.db.prepare('SELECT command_id,state,admitted FROM flow_commands WHERE project_id=? AND task_id=?')
+        .all(run.projectId,child.taskId) as Array<{command_id:string;state:string;admitted:number}>
+      // No duplicate side effects. An exact committed replay may return its own receipt,
+      // but a new second command or unresolved prior effect is never issued.
+      if(rows.length&&(rows.length!==1||rows[0].command_id!==command.commandId||rows[0].state!=='committed'||rows[0].admitted!==1))
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    }
+  }
+  private proveRefreshOutput(run:CoordinationRun,id:string,taskId:string,authority:RefreshAuthority){
+    const before=this.refreshFile(run,authority),stage=run.config.graph?.nodes.find(n=>n.nodeId===id)
+    const input={db:this.db,run,file:before,assets:this.assets,nodeId:id,taskId}
+    const proof=stage?.kind==='agent'?verifiedRefreshAgentOutput(input):stage?.kind==='human-task'?
+      verifiedRefreshHumanOutput({...input,store:this.store}):verifiedRefreshOutput(input)
+    const after=this.refreshFile(run,authority)
+    for(const nodeId of [id,...(stage?.kind==='agent'?stage.allowedNodeIds??[]:[])]){
+      const old=shape(before,nodeId).meta,newer=shape(after,nodeId).meta
+      if(before.meta.graphVersion!==after.meta.graphVersion||
+        canonicalFlowJson([old?.nodeRun??null,old?.nodeResult??null,old?.humanTask??null])!==canonicalFlowJson([newer?.nodeRun??null,newer?.nodeResult??null,newer?.humanTask??null]))
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    }
+    return proof
+  }
+  /** Commit a fresh selected delivery only after the admitted command and saved output
+   * have been proved independently. Recovery uses exactly this same transaction. */
+  private commitRefreshDelivery(run: CoordinationRun,id: string,taskId: string,authority:RefreshAuthority): void {
+    const admission=run.stageRefresh
+    if(!this.db.inTransaction || !admission || !run.stageRefreshRequired?.includes(id) ||
+      admission.completed.some(c=>c.nodeId===id||c.taskId===taskId))
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    const {child,receipt}=this.proveRefreshOutput(run,id,taskId,authority)
+    if(run.config.graph?.nodes.find(n=>n.nodeId===id)?.kind==='human-task')child.humanDecided=true
+    if(child.state!=='completed') {
+      child.state='completed'
+      child.outputs=receipt.outputRefs
+      this.store.save(run,false)
+      if(!this.store.hasEvent(run,`${taskId}:completed`,'agent.completed'))
+        this.emitTrustedEvent(run,`${taskId}:completed`,'agent.completed',run.revision)
+    }
+    const stage=run.config.graph?.nodes.find(n=>n.nodeId===id)
+    if(stage?.loop){
+      const round=run.loopIterations?.[id]
+      if(!run.config.graph||!this.isRefreshTextLoop(run.config.graph,this.refreshFile(run,authority),stage)||
+        !round||round>stage.loop.maxIterations||round!==child.round||child.effectiveInputPlan?.receipt.scope.round!==round||
+        child.taskId!==this.graphStageTaskId(run,id,round))
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      const values=this.assets.resolveInputs(run.projectId,receipt.outputRefs).map(v=>v.value)
+      const facts:StageEntryFacts={deliveries:[{stageKey:id,nodeId:id,outputs:values,humanDecided:false}],reviews:[]}
+      if(round<stage.loop.maxIterations&&!loopExitConditionSatisfied(stage,facts)){
+        run.loopIterations={...run.loopIterations,[id]:round+1}
+        admission.taskIds[id]=this.graphStageTaskId(run,id,round+1)
+        this.store.save(run,false)
+        return // Not a formal delivery until this fresh iteration sequence is finished.
+      }
+    }
+    // D4's recorder refuses stale outputs. This marker is removed only inside the
+    // transaction, after exact proof, with fresh delivery/history written atomically.
+    run.stageRefreshRequired=run.stageRefreshRequired.filter(n=>n!==id)
+    this.recordStageDeliveries(run)
+    const delivery=run.stageDeliveries?.find(d=>d.nodeId===id&&d.taskId===taskId&&!d.stale)
+    const historical=(run.stageDeliveries??[]).filter(d=>d.nodeId===id&&d.stale)
+    const prior=historical.at(-1)
+    if(!delivery || !prior || prior.staleReason!=='upstream_revision' || !prior.sourceRevisionId ||
+      canonicalFlowJson(delivery.outputRefs)!==canonicalFlowJson(child.outputs))
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    run.reworkHistory=[...(run.reworkHistory??[]),...historical]
+    run.stageDeliveries=(run.stageDeliveries??[]).filter(d=>!historical.includes(d)).map(d=>d===delivery?
+      StageDeliveryRecordSchema.parse({...d,sourceRevisionId:prior.sourceRevisionId,previousRefs:prior.outputRefs}):d)
+    admission.completed.push({nodeId:id,taskId,outputRefs:child.outputs})
+    this.store.save(run,false)
+  }
+  private finishSelectiveRefresh(run:CoordinationRun,op:RefreshOperation,authority:RefreshAuthority):SelectiveRefreshResult {
+    const admission=run.stageRefresh
+    if(!this.db.inTransaction||!admission||admission.operationId!==op.operationId||
+       admission.selectedNodeIds.some(id=>run.stageRefreshRequired?.includes(id))||
+       new Set(admission.completed.map(c=>c.nodeId)).size!==admission.completed.length)
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    for(const row of admission.completed){
+      const reviewed=run.reviews?.find(r=>r.nodeId===row.nodeId)
+      if(reviewed){
+        const report=this.reports.forRequest(run.projectId,row.taskId)
+        if(reviewed.requestId!==row.taskId||!report?.decision.passed||reviewed.state!=='passed'||
+          !admission.completed.some(c=>c.nodeId===reviewed.responsibleNodeId&&canonicalFlowJson(c.outputRefs)===canonicalFlowJson(row.outputRefs))||
+          canonicalFlowJson(report.decision.subjects)!==canonicalFlowJson(row.outputRefs))
+          throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+        assertScopedReviewRecord(run,this.refreshFile(run,authority),this.assets,reviewed,report)
+        continue
+      }
+      const {child}=this.proveRefreshOutput(run,row.nodeId,row.taskId,authority)
+      const delivery=run.stageDeliveries?.find(d=>d.nodeId===row.nodeId&&d.taskId===row.taskId&&!d.stale)
+      if(child.state!=='completed'||!delivery||run.stageRefreshRequired?.includes(row.nodeId)||
+         canonicalFlowJson(delivery.outputRefs)!==canonicalFlowJson(row.outputRefs)||
+         canonicalFlowJson(child.outputs)!==canonicalFlowJson(row.outputRefs))
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    }
+    if(!admission.selectedNodeIds.every(id=>admission.completed.some(c=>c.nodeId===id)))
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    const retained=run.stageRefreshRequired??[]
+    const result:SelectiveRefreshResult={operationId:op.operationId,state:retained.length?'partial':'completed',
+      approvedNodeIds:[...admission.approvedNodeIds],completed:structuredClone(admission.completed),retainedStale:[...retained]}
+    const wait=admission.humanWait
+    run.stageRefreshHistory=[...(run.stageRefreshHistory??[]),{...result,actorDigest:admission.actorDigest,intentDigest:admission.intentDigest,
+      ...(admission.historicalInputRefs?.length?{historicalInputRefs:structuredClone(admission.historicalInputRefs)}:{}),
+      ...(wait?{resumedHumanWait:{nodeId:wait.nodeId,taskId:wait.taskId,waitRevision:wait.waitRevision,
+        authorizationDigest:admission.authorizationDigest}}:{})}]
+    delete run.stageRefresh
+    if(retained.length){
+      run.state='blocked';run.code='FLOW_STAGE_REFRESH_REQUIRED';run.paused=true;run.outputs=[]
+      this.store.save(run,false)
+    }else{
+      delete run.stageRefreshRequired
+      this.assertChildrenComplete(run)
+      this.completeRoutedFlow(run,scopedExitRefs(run))
+      this.store.release(run)
+    }
+    return result
+  }
+  /** Resume recorded publication only, never execution. Unknown, unissued or foreign
+   * commands cannot be resubmitted. A missing later wave stays explicitly blocked. */
+  recoverSelectiveRefresh(raw:unknown,principal:StageWorkspacePrincipal,authority:RefreshAuthority):SelectiveRefreshResult {
+    const op=RefreshOperationSchema.parse(raw)
+    return this.db.transaction(():SelectiveRefreshResult=>{
+      const run=this.refreshRun(op,authority)
+      const prior=this.refreshReceipt(run,op,principal,authority,'recover')
+      if(prior)return prior
+      const a=run.stageRefresh,activeKey=taskKey(run)
+      if(!a||a.operationId!==op.operationId)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      const auth=this.refreshActor(op,principal,authority,a.approvedNodeIds,'recover')
+      if(auth.actorDigest!==a.actorDigest||auth.permission!==a.authorizationDigest)
+        throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+      if(this.active.has(activeKey)||this.refreshPending.has(activeKey))throw new AgentRuntimeError('AGENT_TASK_BUSY','selective-refresh')
+      if(run.stageRevision||!['running','blocked','waiting'].includes(run.state)||a.scopeRevision!==run.scopeRevision||
+        !run.scopeIds.every(id=>this.store.owner(run.projectId,id)===run.taskId))
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      // Never resolve or re-send pending/unknown effects here, even if other parts committed.
+      this.assertRefreshCommandsSettled(run,a.taskIds)
+      if(a.state==='awaiting_human'){
+        this.proveRefreshHumanWait(run,authority,op)
+        return this.humanRefreshWaitResult(run)
+      }
+      // Review recovery is evidence-only. Never call a missing reviewer, create a new
+      // task, adopt a refusal, or let a fresh producer become formal without its own verdict.
+      const pair=run.reviews?.find(c=>a.selectedNodeIds.includes(c.nodeId))
+      if(pair){
+        const graph=run.config.graph,owner=graph?.nodes.find(n=>n.nodeId===pair.responsibleNodeId)
+        if(!graph||!owner||!supportedRefreshAgent(graph,this.refreshFile(run,authority),owner)||
+          textRefreshReview(graph,owner)?.nodeId!==pair.nodeId||a.approvedNodeIds.length!==2||
+          a.selectedNodeIds.length!==1||!a.approvedNodeIds.includes(owner.nodeId)||!a.approvedNodeIds.includes(pair.nodeId))
+          throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+        const unavailable=():SelectiveRefreshResult=>({operationId:op.operationId,state:'recovery_required',
+          approvedNodeIds:[...a.approvedNodeIds],completed:structuredClone(a.completed),retainedStale:[...(run.stageRefreshRequired??[])],
+          code:pair.state==='rejected'?(a.reviewStopReason??'FLOW_REVIEW_STOPPED'):'FLOW_REFRESH_RECOVERY_REQUIRED'})
+        if(a.completed.length===2)return this.finishSelectiveRefresh(run,op,authority)
+        if(a.completed.length||a.taskIds[pair.nodeId]!==pair.requestId||!['pending','passed','rejected'].includes(pair.state))
+          return unavailable()
+        const report=this.reports.forRequest(run.projectId,pair.requestId)
+        if(!report)return unavailable()
+        assertScopedReviewRecord(run,this.refreshFile(run,authority),this.assets,pair,report)
+        const {child}=this.proveRefreshOutput(run,owner.nodeId,a.taskIds[owner.nodeId],authority)
+        pair.decision=report.decision;pair.originalInputs=report.decision.subjects
+        pair.state=report.decision.passed?'passed':'rejected'
+        this.store.save(run,false)
+        if(!report.decision.passed)return unavailable()
+        this.professional.verify(run,child,true)
+        this.commitRefreshDelivery(run,owner.nodeId,child.taskId,authority)
+        a.completed.push({nodeId:pair.nodeId,taskId:pair.requestId,outputRefs:report.decision.subjects})
+        run.stageRefreshRequired=run.stageRefreshRequired!.filter(n=>n!==pair.nodeId)
+        this.store.save(run,false)
+        return this.finishSelectiveRefresh(run,op,authority)
+      }
+      const waitingStage=run.config.graph?.nodes.find(n=>n.nodeId===a.approvedNodeIds[0])
+      if(run.state==='waiting'&&(a.approvedNodeIds.length!==1||!waitingStage||
+        (waitingStage.kind!=='human-task'&&!isRefreshCollaborative(waitingStage))))
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      for(const id of a.approvedNodeIds){
+        const taskId=a.taskIds[id]
+        if(!taskId)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+        if(a.completed.some(c=>c.nodeId===id))continue
+        const stage=run.config.graph?.nodes.find(n=>n.nodeId===id)
+        const target=stage?.kind==='agent'?stage.allowedNodeIds?.[0]:id
+        if(!target)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+        const rows=this.db.prepare('SELECT state FROM flow_commands WHERE project_id=? AND task_id=? AND target_node_id=?')
+          .all(run.projectId,taskId,target) as Array<{state:string}>
+        if(!rows.length)continue // never dispatch an unissued wave
+        if(stage&&isRefreshCollaborative(stage)&&rows.length===1&&rows[0].state==='committed'){
+          const rec=this.specialists.inspect({projectId:run.projectId,nodeId:id})
+          if(rec?.state==='waiting'&&rec.taskId===taskId)
+            return this.recordHumanRefreshWait(run,id,taskId,authority)
+        }
+        if(stage?.kind==='human-task'&&rows.length===1&&rows[0].state==='skipped'){
+          if(a.approvedNodeIds.length!==1)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+          return this.recordHumanRefreshWait(run,id,taskId,authority)
+        }
+        if(stage?.kind==='human-task'?
+          rows.length!==2||rows.filter(row=>row.state==='skipped').length!==1||rows.filter(row=>row.state==='committed').length!==1:
+          rows.length!==1||rows[0].state!=='committed')
+          throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+        this.commitRefreshDelivery(run,id,taskId,authority)
+      }
+      if(a.selectedNodeIds.every(id=>!run.stageRefreshRequired?.includes(id)))return this.finishSelectiveRefresh(run,op,authority)
+      a.state='recovery_required';run.state='blocked';run.code='FLOW_REFRESH_RECOVERY_REQUIRED';run.paused=true;run.outputs=[]
+      this.store.save(run,false)
+      return {operationId:op.operationId,state:'recovery_required',approvedNodeIds:[...a.approvedNodeIds],
+        completed:structuredClone(a.completed),retainedStale:[...(run.stageRefreshRequired??[])],code:'FLOW_REFRESH_RECOVERY_REQUIRED'}
+    }).immediate()
+  }
+  private assertRefreshCommandsSettled(run:CoordinationRun,taskIds:Record<string,string>):void{
+    if(this.db.prepare(`SELECT 1 FROM flow_commands WHERE project_id=? AND state IN ('pending','unknown')
+      AND (task_id=? OR json_extract(command_json,'$.parentCoordinatorTaskId')=?)`).get(run.projectId,run.taskId,run.taskId)||
+      Object.values(taskIds).some(taskId=>this.db.prepare("SELECT 1 FROM flow_commands WHERE project_id=? AND task_id=? AND state IN ('pending','unknown')").get(run.projectId,taskId)))
+      throw new AgentRuntimeError('FLOW_COMMAND_OUTCOME_UNKNOWN','selective-refresh')
+  }
+  private humanRefreshWaitResult(run:CoordinationRun):SelectiveRefreshResult {
+    const a=run.stageRefresh,w=a?.humanWait
+    if(!a||!w||a.state!=='awaiting_human'||run.state!=='waiting')
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    return {operationId:a.operationId,state:'waiting',approvedNodeIds:[...a.approvedNodeIds],
+      completed:structuredClone(a.completed),retainedStale:[...(run.stageRefreshRequired??[])],
+      humanWait:{nodeId:w.nodeId,taskId:w.taskId,waitRevision:w.waitRevision}}
+  }
+  private proveRefreshHumanWait(run:CoordinationRun,authority:RefreshAuthority,op:RefreshOperation){
+    const a=run.stageRefresh,w=a?.humanWait
+    if(!a||a.operationId!==op.operationId||a.state!=='awaiting_human'||!w||run.state!=='waiting'||
+      run.waitRevision!==w.parentWaitRevision||a.approvedNodeIds.length!==1||a.approvedNodeIds[0]!==w.nodeId||
+      !run.stageRefreshRequired?.includes(w.nodeId))
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    const base={db:this.db,store:this.store,assets:this.assets,run,file:this.refreshFile(run,authority),nodeId:w.nodeId,taskId:w.taskId}
+    if(w.gateId){
+      const proof=verifiedRefreshAgentWait(base),g=proof.gate
+      if(proof.child.state!=='waiting'||g.gateId!==w.gateId||g.waitRevision!==w.waitRevision||g.roleId!==w.roleId||
+        canonicalFlowJson(g.proposalRefs)!==canonicalFlowJson(w.proposalRefs))
+        throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+      return {kind:'agent' as const,...proof}
+    }
+    const proof=verifiedRefreshHumanWait(base)
+    if(proof.child.state!=='waiting'||proof.result.humanTaskWaitRevision!==w.waitRevision||
+      proof.child.humanTaskWaitRevision!==w.waitRevision||proof.child.humanTaskViewHash!==proof.result.humanTaskViewHash)
+      throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+    return {kind:'c4' as const,...proof}
+  }
+  private recordHumanRefreshWait(run:CoordinationRun,id:string,taskId:string,authority:RefreshAuthority):SelectiveRefreshResult{
+    if(!this.db.inTransaction||!run.stageRefresh||run.stageRefresh.approvedNodeIds.length!==1)
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    const base={db:this.db,store:this.store,assets:this.assets,run,file:this.refreshFile(run,authority),nodeId:id,taskId}
+    const stage=run.config.graph?.nodes.find(n=>n.nodeId===id)
+    if(stage&&isRefreshCollaborative(stage)){
+      const proof=verifiedRefreshAgentWait(base),g=proof.gate
+      if(proof.child.state!=='waiting')run.waitRevision++
+      proof.child.state='waiting';proof.child.outputs=[]
+      run.stageRefresh.state='awaiting_human'
+      run.stageRefresh.humanWait={nodeId:id,taskId,waitRevision:g.waitRevision,parentWaitRevision:run.waitRevision,
+        gateId:g.gateId,roleId:g.roleId,proposalRefs:g.proposalRefs}
+      run.state='waiting';run.paused=true;run.outputs=[]
+      this.store.save(run,false)
+      return this.humanRefreshWaitResult(run)
+    }
+    const proof=verifiedRefreshHumanWait(base)
+    if(proof.child.state!=='waiting')run.waitRevision++
+    proof.child.state='waiting'
+    proof.child.refreshHumanOpen={commandId:proof.open.commandId}
+    delete proof.child.humanTaskAttempt
+    proof.child.humanTaskWaitRevision=proof.result.humanTaskWaitRevision
+    proof.child.humanTaskViewHash=proof.result.humanTaskViewHash
+    run.stageRefresh.state='awaiting_human'
+    run.stageRefresh.humanWait={nodeId:id,taskId,waitRevision:proof.result.humanTaskWaitRevision,parentWaitRevision:run.waitRevision}
+    run.state='waiting';run.paused=true;run.outputs=[]
+    this.store.save(run,false)
+    return this.humanRefreshWaitResult(run)
+  }
+  /** Continue only a newly opened C4 binding with a persisted explicit human submission.
+   * A caller cannot pass a decision body, reuse an old wait, restore execution authorization
+   * from a receipt, or schedule an unrelated flow. */
+  async resumeSelectiveRefresh(raw:unknown,principal:StageWorkspacePrincipal,authority:RefreshAuthority):Promise<SelectiveRefreshResult>{
+    const input=RefreshResumeHumanSchema.parse(raw)
+    const {nodeId,taskId,waitRevision,...op}=input
+    const initial=this.refreshRun(op,authority),a=initial.stageRefresh,key=taskKey(initial)
+    const history=initial.stageRefreshHistory?.find(r=>r.operationId===op.operationId)
+    if(history){
+      const read=this.refreshActor(op,principal,authority,history.authorizedScopeNodeIds??history.approvedNodeIds,'recover')
+      const w=history.resumedHumanWait
+      if(read.actorDigest!==history.actorDigest||!w||read.permission!==w.authorizationDigest)
+        throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+      if(w.nodeId!==nodeId||w.taskId!==taskId||w.waitRevision!==waitRevision)
+        throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+      const result=this.refreshReceipt(initial,op,principal,authority,'recover')
+      if(!result)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      return result
+    }
+    if(!a||a.operationId!==op.operationId||a.state!=='awaiting_human'||!a.humanWait||
+      a.humanWait.nodeId!==nodeId||a.humanWait.taskId!==taskId||a.humanWait.waitRevision!==waitRevision)
+      throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+    const auth=this.refreshActor(op,principal,authority,a.approvedNodeIds,'wave')
+    if(auth.actorDigest!==a.actorDigest||auth.permission!==a.authorizationDigest)
+      throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+    if(this.active.has(key)||this.refreshPending.has(key))
+      throw new AgentRuntimeError('AGENT_TASK_BUSY','selective-refresh')
+    this.refreshPending.add(key)
+    try{
+      const prepared=this.db.transaction(()=>{
+        const run=this.refreshRun(op,authority),admission=run.stageRefresh
+        if(!admission||admission.state!=='awaiting_human'||!admission.humanWait||
+          admission.humanWait.nodeId!==nodeId||admission.humanWait.taskId!==taskId||admission.humanWait.waitRevision!==waitRevision||
+          admission.actorDigest!==auth.actorDigest||admission.authorizationDigest!==auth.permission||
+          this.refreshActor(op,principal,authority,admission.approvedNodeIds,'wave').permission!==admission.authorizationDigest||
+          !run.scopeIds.every(id=>this.store.owner(run.projectId,id)===run.taskId)||
+          Date.now()>=admission.quote.expiresAt)
+          throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED','selective-refresh')
+        this.assertRefreshCommandsSettled(run,admission.taskIds)
+        const proof=this.proveRefreshHumanWait(run,authority,op)
+        if(proof.kind==='agent'){
+          if(!proof.approved||!this.specialists.hasHumanSubmission({projectId:run.projectId,nodeId},taskId,waitRevision))
+            throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+        }else{
+          const binding=this.store.ownedHumanWait(run,nodeId,proof.meta)
+          if(!binding||binding.taskId!==taskId||binding.waitRevision!==waitRevision||!hasBoundHumanSubmission(proof.meta,binding))
+            throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+        }
+        const routing=this.refreshRouting(run,authority)
+        const plan=planSelectiveRefresh({kind:'graph',graph:routing.graph},run.stageRefreshRequired??[],admission.selectedNodeIds,routing.readFacts)
+        if(plan.blockers.length||canonicalFlowJson(plan.approvedCandidate)!==canonicalFlowJson(admission.approvedNodeIds)||
+          canonicalFlowJson(authority.quote(structuredClone(op),structuredClone(plan)))!==canonicalFlowJson(admission.quote))
+          throw new AgentRuntimeError('FLOW_REFRESH_COST_UNVERIFIED','selective-refresh')
+        this.ensureBudget(run)
+        admission.state='admitted';run.state='running';run.paused=false
+        this.store.save(run,false)
+        return {run,plan}
+      }).immediate()
+      return await this.executeAdmittedRefresh(prepared.run,op,principal,authority,prepared.plan,{nodeId,taskId,waitRevision})
+    }finally{this.refreshPending.delete(key)}
+  }
+  private async executeAdmittedRefresh(
+    run: CoordinationRun,
+    op: RefreshOperation,
+    principal: StageWorkspacePrincipal,
+    authority: RefreshAuthority,
+    quotedPlan: RefreshScopePlan,
+    resumingHuman?:{nodeId:string;taskId:string;waitRevision:number}
+  ): Promise<SelectiveRefreshResult> {
+    const controller = new AbortController(),
+      activeKey = taskKey(run)
+    if (this.active.has(activeKey))
+      throw new AgentRuntimeError('AGENT_TASK_BUSY', 'selective-refresh')
+    this.active.set(activeKey, controller)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const remaining = this.ensureBudget(run),
+        admission = run.stageRefresh!
+      timer = setTimeout(() => controller.abort(), remaining)
+      timer.unref()
+      // Run only bounded, explicitly admitted work; the full graph scheduler is never
+      // started and no old approval/continue marker is created.
+      while (admission.selectedNodeIds.some((id) => run.stageRefreshRequired?.includes(id))) {
+        if (
+          this.refreshActor(op, principal, authority,admission.approvedNodeIds,'wave').permission !== admission.authorizationDigest
+        )
+          throw new AgentRuntimeError('WORKSPACE_FORBIDDEN', 'selective-refresh')
+        if (
+          Date.now() >= admission.quote.expiresAt ||
+          controller.signal.aborted ||
+          canonicalFlowJson(authority.quote(structuredClone(op), structuredClone(quotedPlan))) !== canonicalFlowJson(admission.quote)
+        )
+          throw new AgentRuntimeError('FLOW_REFRESH_COST_UNVERIFIED', 'selective-refresh')
+        this.ensureBudget(run)
+        const current = this.store.byTask(run.projectId, run.taskId)
+        if (
+          !current?.stageRefresh ||
+          current.stageRefresh.operationId !== admission.operationId ||
+          current.stageRefresh.scopeRevision !== run.scopeRevision ||
+          current.revision !== run.revision ||
+          !run.scopeIds.every((id) => this.store.owner(run.projectId, id) === run.taskId)
+        )
+          throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED', 'selective-refresh')
+        const remainingSelected = admission.selectedNodeIds.filter((id) =>
+          run.stageRefreshRequired?.includes(id)
+        )
+        const routing = this.refreshRouting(run,authority)
+        const plan = planSelectiveRefresh(
+          { kind: 'graph', graph: routing.graph },
+          run.stageRefreshRequired ?? [],
+          remainingSelected,
+          routing.readFacts
+        )
+        const wave = approvedRefreshWave(plan, admission.approvedNodeIds)
+        const id = wave[0]
+        const prior=id?run.children.findLast(c=>c.nodeId===id):undefined
+        const continuingHuman=!!prior&&!!resumingHuman&&resumingHuman.nodeId===id&&prior.taskId===resumingHuman.taskId&&
+          prior.state==='waiting'&&(prior.humanTaskWaitRevision===resumingHuman.waitRevision||
+            (admission.humanWait?.gateId&&admission.humanWait.waitRevision===resumingHuman.waitRevision))
+        const round=id?run.loopIterations?.[id]:undefined
+        const upcoming=routing.graph.nodes.find(n=>n.nodeId===id)
+        const nextIteration=!!prior&&!!upcoming&&!!round&&round>1&&this.isRefreshTextLoop(routing.graph,routing.file,upcoming)&&
+          prior.taskId===this.graphStageTaskId(run,id,round-1)&&prior.round===round-1&&prior.state==='completed'&&
+          admission.taskIds[id]===this.graphStageTaskId(run,id,round)
+        if (!id || !admission.taskIds[id] || (!!prior&&!continuingHuman&&!nextIteration))
+          throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED', 'selective-refresh')
+        const stage = routing.graph.nodes.find((n) => n.nodeId === id)!
+        const { facts, delivered, executionSkipped } = routing.snapshot
+        const { edgeState } = flowRouteState(
+          routing.graph,
+          facts,
+          delivered,
+          routing.iterations,
+          routing.readFacts.isRequiredInput,
+          executionSkipped
+        )
+        if (!fitsStepBudget(run,continuingHuman?0:1))
+          throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'selective-refresh')
+        const beforeEffect=() => {
+            const live=this.store.byTask(run.projectId,run.taskId)
+            if(!live?.stageRefresh||live.stageRefresh.operationId!==admission.operationId||
+              live.stageRefresh.state!=='admitted'||live.state!=='running'||
+              !live.scopeIds.every(id=>this.store.owner(run.projectId,id)===run.taskId)||
+              this.refreshActor(op,principal,authority,admission.approvedNodeIds,'wave').permission!==admission.authorizationDigest||
+              controller.signal.aborted||Date.now()>=admission.quote.expiresAt||
+              canonicalFlowJson(authority.quote(structuredClone(op),structuredClone(quotedPlan)))!==canonicalFlowJson(admission.quote))
+              throw new AgentRuntimeError('FLOW_REFRESH_PREVIEW_CHANGED','selective-refresh')
+            return this.refreshFile(live,authority)
+          }
+        const input:FlowAgentRun={projectId:run.projectId,nodeId:run.nodeId,requestId:hash(op),
+          traceId:run.traceId,spanId:run.spanId,action:'start'}
+        let progress:boolean
+        if(stage.kind==='agent'){
+          const file=beforeEffect()
+          if(!run.config.graph||!supportedRefreshAgent(run.config.graph,file,stage))
+            throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_UNSUPPORTED','selective-refresh')
+          const taskId=admission.taskIds[id]
+          if(this.refreshAgentEffects.has(activeKey))throw new AgentRuntimeError('AGENT_TASK_BUSY','selective-refresh')
+          this.refreshAgentEffects.set(activeKey,{nodeId:id,taskId,check:beforeEffect})
+          try{
+            if(continuingHuman&&prior&&resumingHuman){
+              const a=this.specialists.assignment({projectId:run.projectId,nodeId:id},run.taskId)
+              const proof=verifiedRefreshAgentWait({db:this.db,assets:this.assets,run,file:beforeEffect(),nodeId:id,taskId})
+              if(!isRefreshCollaborative(stage)||!a||a.snapshot.taskId!==taskId||!proof.approved||
+                proof.gate.gateId!==admission.humanWait?.gateId||proof.gate.waitRevision!==resumingHuman.waitRevision)
+                throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+              const reply=await AsyncLocalStorageProviderSingleton.runWithConfig({},()=>this.specialists.runAssignment({
+                ...input,nodeId:id,action:'continue',requestId:taskId,expectedTaskId:taskId,
+                expectedWaitRevision:resumingHuman.waitRevision,eventId:taskId+':refresh-resume:'+resumingHuman.waitRevision
+              },prior,run.taskId,a.snapshot),true)
+              if(reply.task.state!=='completed')throw new AgentRuntimeError(reply.task.code??'FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+              prior.state='completed';prior.outputs=reply.refs
+              this.store.save(run)
+              beforeEffect()
+              await this.publishChild(run,id,reply,controller.signal)
+              this.emitTrustedEvent(run,taskId+':completed','agent.completed',run.revision)
+              progress=true
+            }else{
+              const plan=this.compileScopedStage(run,file,stage,taskId,edgeState,admission.initialReviewRound===undefined?undefined:admission.initialReviewRound+1)
+              const allEdges=this.routedCanvasEdgeIds(routing.graph,file,edgeState)
+              const routedInput={...input,routedInputEdgeIds:this.routedAgentInputEdgeIds(run,stage,routing.graph,file,facts,edgeState,allEdges)}
+              progress=await this.dispatchRoutedAgent(run,routedInput,stage,controller.signal,undefined,{
+                scopedPlan:plan,requestBudgetBytes:stage.scopedInputs?.requestBudgetBytes,observations:stage.scopedInputs?.observations})
+            }
+          }finally{this.refreshAgentEffects.delete(activeKey)}
+          if(!progress&&!continuingHuman&&isRefreshCollaborative(stage)&&run.state==='waiting'){
+            return this.db.transaction(()=>{
+              if(this.refreshActor(op,principal,authority,admission.approvedNodeIds,'wave').permission!==admission.authorizationDigest)
+                throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+              return this.recordHumanRefreshWait(run,id,taskId,authority)
+            }).immediate()
+          }
+        }else if(stage.kind==='human-task'){
+          if(admission.approvedNodeIds.length!==1||!supportedRefreshHuman(beforeEffect(),stage))
+            throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_UNSUPPORTED','selective-refresh')
+          progress=await this.dispatchHumanTask(run,input,stage,routing.graph,facts,edgeState,controller.signal,beforeEffect)
+          if(!progress&&!continuingHuman&&run.state==='waiting'){
+            return this.db.transaction(()=>{
+              if(this.refreshActor(op,principal,authority,admission.approvedNodeIds,'wave').permission!==admission.authorizationDigest)
+                throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+              return this.recordHumanRefreshWait(run,id,admission.taskIds[id],authority)
+            }).immediate()
+          }
+        }else{
+          progress=await this.dispatchCapability(run,input,stage,routing.graph,facts,edgeState,routing.iterations,
+            controller.signal,beforeEffect)
+        }
+        if (!progress)
+          throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED', 'selective-refresh')
+        const paired=run.config.graph&&textRefreshReview(run.config.graph,stage)
+        if(paired){
+          const reviewId=paired.nodeId,cycle=run.reviews?.find(r=>r.nodeId===reviewId)
+          for(;;){
+          const request=admission.taskIds[reviewId]
+          if(!request||!cycle||cycle.responsibleNodeId!==id||cycle.state!=='ready'||cycle.round!==(admission.initialReviewRound??0)+(admission.reviewReworks?.length??0)||
+            admission.approvedNodeIds.length!==2||admission.selectedNodeIds.length!==1||admission.selectedNodeIds[0]!==reviewId||
+            this.reports.forRequest(run.projectId,request))throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+          const {child}=this.proveRefreshOutput(run,id,admission.taskIds[id],authority)
+          this.professional.verify(run,child,false)
+          if(!fitsStepBudget(run,1))throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED','selective-refresh')
+          const file=beforeEffect()
+          run.controlSteps=(run.controlSteps??0)+1;cycle.requestId=request;cycle.state='pending'
+          this.store.save(run,false);this.emitTrustedEvent(run,request+':review.started','review.started',run.revision)
+          await withSelectiveReviewLease(this.db,run,reviewId,request,beforeEffect,()=>this.publish({
+            kind:'review',projectId:run.projectId,nodeId:reviewId,taskId:request,
+            semanticRevision:projectSemanticRevision(file),traceId:run.traceId,spanId:run.spanId
+          },controller.signal))
+          beforeEffect()
+          const report=this.reports.forRequest(run.projectId,request)
+          assertScopedReviewRecord(run,this.refreshFile(run,authority),this.assets,cycle,report)
+          if(!report)throw new AgentRuntimeError('FLOW_REVIEW_NOT_READY','selective-refresh')
+          cycle.decision=report.decision;cycle.originalInputs??=report.decision.subjects
+          cycle.state=report.decision.passed?'passed':'rejected';this.store.save(run,false)
+          this.emitTrustedEvent(run,request+':review.'+cycle.state,'review.'+cycle.state,run.revision)
+          if(!report.decision.passed){
+            if(paired.review?.rejectPolicy!=='rework')throw new AgentRuntimeError('FLOW_REVIEW_STOPPED','selective-refresh')
+            if(cycle.round>=paired.review.maxReworks||admission.quote.maxMinorUnits!==0){
+              const code=cycle.round>=paired.review.maxReworks?'FLOW_REVIEW_BUDGET_EXHAUSTED':'FLOW_REFRESH_COST_UNVERIFIED'
+              admission.reviewStopReason=code
+              this.store.save(run,false)
+              throw new AgentRuntimeError(code,'selective-refresh')
+            }
+            // Both exact ids were confirmed. Only an attested zero-cost operation can
+            // retry without new financial consent. Reserve the ordinary retry + new review.
+            beforeEffect();this.ensureBudget(run)
+            if(!fitsStepBudget(run,2))throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED','selective-refresh')
+            const prepared=this.db.transaction(()=>{
+              const current=beforeEffect(),binding=reviewBinding(current,reviewId)
+              if(binding.config.rejectPolicy!=='rework'||binding.config.maxReworks!==paired.review?.maxReworks||
+                this.store.byTask(run.projectId,run.taskId)?.revision!==run.revision||
+                this.refreshAgentEffects.has(activeKey))throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+              assertScopedReviewRecord(run,current,this.assets,cycle,report)
+              this.assertRefreshCommandsSettled(run,admission.taskIds)
+              const previous=this.specialists.assignment({projectId:run.projectId,nodeId:id},run.taskId)
+              if(previous?.state!=='completed'||previous.snapshot.taskId!==child.taskId)
+                throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+              const round=cycle.round+1,next=reviewDigest([run.taskId,id,report.decision.reviewId,round])
+              const nextReview=selectiveReviewRequest(run,op.operationId,reviewId,round)
+              if(this.reports.forRequest(run.projectId,nextReview)||
+                this.db.prepare('SELECT 1 FROM flow_agent_tasks WHERE project_id=? AND task_id=?').get(run.projectId,next))
+                throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+              const rec=this.specialists.prepareRework({projectId:run.projectId,nodeId:id},run.taskId,child.taskId,next,{
+                originalTaskId:previous.snapshot.rework?.originalTaskId??child.taskId,reviewId:report.decision.reviewId,
+                reviewNodeId:reviewId,rulesVersion:report.decision.rulesVersion,rejectedOutputs:report.decision.subjects,
+                criteria:binding.shape.props.text,feedback:scopedReworkFeedback(report.decision),round
+              })
+              if(rec.state!=='ready'||!rec.snapshot.effectiveInputPlan)throw new AgentRuntimeError('FLOW_SCOPED_REWORK_PLAN_REQUIRED','selective-refresh')
+              admission.reviewReworks=[...(admission.reviewReworks??[]),{reviewRequestId:request,taskId:next}]
+              admission.taskIds[id]=next;admission.taskIds[reviewId]=nextReview
+              cycle.round=round;cycle.requestId=nextReview;cycle.reworkTaskId=next;cycle.state='human-wait'
+              child.taskId=next;child.outputs=[];child.state='waiting';delete child.professionalDelivery
+              child.effectiveInputPlan=rec.snapshot.effectiveInputPlan
+              run.controlSteps=(run.controlSteps??0)+1;this.store.save(run,false)
+              return rec.snapshot
+            }).immediate()
+            this.emitTrustedEvent(run,prepared.taskId+':rework.created','rework.created',run.revision)
+            this.refreshAgentEffects.set(activeKey,{nodeId:id,taskId:prepared.taskId,check:beforeEffect})
+            try{
+              beforeEffect()
+              const reply=await AsyncLocalStorageProviderSingleton.runWithConfig({},()=>this.specialists.run({
+                ...input,nodeId:id,action:'start',requestId:prepared.taskId,expectedTaskId:prepared.taskId
+              },prepared),true)
+              beforeEffect()
+              if(reply.task.state!=='completed'||reply.task.taskId!==prepared.taskId)
+                throw new AgentRuntimeError(reply.task.code??'FLOW_CHILD_BLOCKED','selective-refresh')
+              this.specialists.assertAdoptedAssignment({projectId:run.projectId,nodeId:id},run.taskId,prepared.taskId)
+              this.professional.checkRework(run,child)
+              await this.publish({projectId:run.projectId,nodeId:id,taskId:prepared.taskId,
+                ...(child.publicationInputEdges?{inputEdges:child.publicationInputEdges}:{}),
+                semanticRevision:projectSemanticRevision(beforeEffect()),traceId:run.traceId,spanId:run.spanId},controller.signal)
+              beforeEffect();child.state='completed';child.outputs=reply.refs;cycle.state='ready';this.store.save(run,false)
+            }finally{this.refreshAgentEffects.delete(activeKey)}
+            continue
+          }
+          this.db.transaction(()=>{
+            beforeEffect();this.professional.verify(run,child,true)
+            this.commitRefreshDelivery(run,id,admission.taskIds[id],authority)
+            admission.completed.push({nodeId:reviewId,taskId:request,outputRefs:report.decision.subjects})
+            run.stageRefreshRequired=run.stageRefreshRequired!.filter(n=>n!==reviewId)
+            this.store.save(run,false)
+          }).immediate()
+          break
+          }
+          continue
+        }
+        this.db
+          .transaction(() => {
+            if (
+              this.refreshActor(op, principal, authority,admission.approvedNodeIds,'wave').permission !==
+              admission.authorizationDigest
+            )
+              throw new AgentRuntimeError('WORKSPACE_FORBIDDEN', 'selective-refresh')
+            this.commitRefreshDelivery(run,id,admission.taskIds[id],authority)
+          })
+          .immediate()
+      }
+      const result = this.db.transaction(()=>{
+        if(this.refreshActor(op,principal,authority,admission.approvedNodeIds,'wave').permission!==admission.authorizationDigest)
+          throw new AgentRuntimeError('WORKSPACE_FORBIDDEN','selective-refresh')
+        return this.finishSelectiveRefresh(run,op,authority)
+      }).immediate()
+      return result
+    } catch (error) {
+      const current = this.store.byTask(run.projectId, run.taskId)
+      if (current?.stageRefresh?.operationId === op.operationId) {
+        current.stageRefresh.state = 'recovery_required'
+        current.state = 'blocked'
+        current.code = 'FLOW_REFRESH_RECOVERY_REQUIRED'
+        current.paused = true
+        current.outputs = []
+        this.store.save(current, false)
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+      this.refreshAgentEffects.delete(activeKey)
+      this.active.delete(activeKey)
+    }
+  }
+
   private ensureBudget(run: CoordinationRun): number {
     const { timing, remainingMs } = sampleCoordinationClock(
       run, run.config.graph?.budgets.maxActiveMs, Date.now(), true
@@ -324,8 +1390,15 @@ export class FlowCoordinatorHost {
     if (!run) return null
     if (run.state === 'running' && !this.active.has(taskKey(run))) {
       run.state = 'blocked'
-      run.code = 'AGENT_SESSION_LOST'
-      this.store.save(run)
+      if(run.stageRefresh){
+        run.stageRefresh.state='recovery_required'
+        run.code='FLOW_REFRESH_RECOVERY_REQUIRED'
+        run.paused=true
+        this.store.save(run,false)
+      }else{
+        run.code = 'AGENT_SESSION_LOST'
+        this.store.save(run)
+      }
     }
     return this.view(run)
   }
@@ -333,6 +1406,8 @@ export class FlowCoordinatorHost {
     this.file(input)
     const run = this.store.latest(input.projectId, input.nodeId)
     if (!run || terminal(run)) return run ? this.view(run) : null
+    this.assertNoPendingStageRevision(run)
+    if(run.stageRefreshRequired?.length)throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     run.paused = true
     this.store.save(run, false)
     return this.view(run)
@@ -345,6 +1420,8 @@ export class FlowCoordinatorHost {
         run.taskId !== input.expectedTaskId || run.waitRevision !== input.expectedWaitRevision ||
         run.state !== input.expectedState)
       throw new AgentRuntimeError('RESUME_CONFLICT', 'dispatch-control')
+    this.assertNoPendingStageRevision(run)
+    if(run.stageRefreshRequired?.length)throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     if (run.state === 'running' && !this.active.has(taskKey(run)))
       throw new AgentRuntimeError('AGENT_SESSION_LOST', 'dispatch-control')
     return run
@@ -367,6 +1444,8 @@ export class FlowCoordinatorHost {
       (!controller || this.activeRequests.get(controller) !== input.expectedRequestId)
     ) return null
     if (!run || terminal(run)) return run ? this.view(run) : null
+    this.assertNoPendingStageRevision(run)
+    if(run.stageRefreshRequired?.length)throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     const wasActive = !!controller
     run.state = 'cancelled'
     run.code = 'AGENT_CANCELLED'
@@ -451,9 +1530,24 @@ export class FlowCoordinatorHost {
     if (failure) throw failure
     return this.view(run)
   }
-  private bind(input: FlowAgentRun): CoordinationRun {
-    const file = this.file(input),
-      root = shape(file, input.nodeId)
+  private bind(input: FlowAgentRun,method?:TrustedMethodStart): CoordinationRun {
+    if(!method)return this.bindSaved(input,this.file(input))
+    const binding=method.binding
+    if(!binding)throw new AgentRuntimeError('FLOW_METHOD_CANVAS_MISSING','definition')
+    // Lock spans exact saved-file recheck and durable coordinator/scope creation.
+    // No model dispatch or await occurs while this lock is held.
+    const run=withPinnedMethodProject(input.projectId,binding.graphVersion,(file)=>{
+      if(!this.isActive(input.projectId))throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED','definition')
+      const current=selectReusableMethod(this.db,file,method.selector)
+      if(current.coordinatorNodeId!==binding.coordinatorNodeId||current.buildId!==binding.buildId)
+        throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED','definition')
+      return this.bindSaved(input,file,method)
+    })
+    if(!run)throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED','definition')
+    return run
+  }
+  private bindSaved(input: FlowAgentRun,file:ProjectFile,method?:TrustedMethodStart): CoordinationRun {
+    const root = shape(file, input.nodeId)
     const config = AgentNodeConfigSchema.parse(JSON.parse(root.props.config))
     const fixedOrder = config.executionMode === 'fixed-order'
     const graphMode = config.executionMode === 'graph'
@@ -595,7 +1689,7 @@ export class FlowCoordinatorHost {
       projectId: input.projectId,
       nodeId: input.nodeId,
       taskId: input.requestId,
-      startDigest: coordinationStartDigest(input),
+      startDigest: coordinationStartDigest(methodStartDigestInput(input,method)),
       goal: root.props.text,
       config,
       stateNodeId,
@@ -622,7 +1716,7 @@ export class FlowCoordinatorHost {
     return run
   }
   private reply(run: CoordinationRun, historicalReplay = false): FlowAgentReply {
-    if (run.state === 'completed') assertScopedExitReceipt(run)
+    if (run.state === 'completed') this.assertExitReceipt(run)
     const versions =
       run.state === 'completed' ? this.assets.resolveInputs(run.projectId, run.outputs) : []
     const outputs = agentReplyOutputProjection(
@@ -636,15 +1730,105 @@ export class FlowCoordinatorHost {
       ...(historicalReplay ? { historicalReplay: true } : {})
     }
   }
-  async run(raw: unknown): Promise<FlowAgentReply> {
-    const input = FlowAgentRunSchema.parse(raw)
+  private adoptionPreview(run:CoordinationRun,input:AdoptionQuery):AdoptionPreview {
+    if (run.taskId!==input.expectedTaskId || run.waitRevision!==input.expectedWaitRevision ||
+        run.code!=='HUMAN_ADOPTION_REQUIRED' || run.paused || run.state!=='waiting' ||
+        this.store.owner(run.projectId,run.nodeId)!==run.taskId)
+      throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+    this.check(run)
+    const pending=run.children.filter(c=>c.adoptionPending)
+    const child=pending[0]
+    if(pending.length!==1 || !child || child.state!=='waiting' ||
+        run.children.filter(c=>c.taskId===child.taskId).length!==1 || run.children.findLast(c=>c.nodeId===child.nodeId)!==child ||
+        this.store.owner(run.projectId,child.nodeId)!==run.taskId ||
+        !child.outputs.length || new Set(child.outputs.map(canonicalFlowJson)).size!==child.outputs.length)
+      throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+    const versions=this.assets.resolveInputs(run.projectId,child.outputs)
+    if (versions.some(v=>v.value.kind==='video' && !v.value.contentSha256))
+      throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+    const binding:AdoptionPreview['binding']={
+      projectId:run.projectId, coordinatorNodeId:run.nodeId,parentTaskId:run.taskId,
+      waitRevision:run.waitRevision,childNodeId:child.nodeId,childTaskId:child.taskId,
+      round:child.round??1,reworkRound:run.reworkRound??0,scopeRevision:run.scopeRevision,
+      candidates:versions.map(v=>({ref:v.ref,digest:v.digest})),
+      downstream:(run.config.graph?.edges??[]).filter(e=>e.from.nodeId===child.nodeId).map(e=>e.to.nodeId)
+    }
+    return {binding,values:versions.map(v=>v.value),digest:createHash('sha256').update(canonicalFlowJson(binding)).digest('hex')}
+  }
+  previewAdoption(raw:AdoptionQuery):AdoptionPreview {
+    const input=AdoptionQuerySchema.parse(raw)
     this.file(input)
+    const run=this.store.latest(input.projectId,input.nodeId)
+    if(!run) throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+    return this.adoptionPreview(run,input)
+  }
+  continuationReceipt(input:FlowAgentRun):FlowAgentReply|null {
+    this.file(input)
+    if(input.action!=='continue') return null
+    const frozen=this.store.continuation(this.store.latest(input.projectId,input.nodeId),input,coordinationResumeDigest(input))
+    if(!frozen)return null
+    if(frozen.phase!=='returned') {
+      const run=this.store.byTask(input.projectId,input.expectedTaskId!)
+      if(run && this.active.has(taskKey(run)))throw new AgentRuntimeError('AGENT_TASK_BUSY','coordination')
+      throw new AgentRuntimeError('FLOW_CONTINUATION_RESULT_UNKNOWN','receipt')
+    }
+    const task=frozen.task
+    return {task:{...task,code:task.code,paused:task.paused,waitReason:task.waitReason,phase:task.phase,
+      children:task.children,recovery:task.recovery},refs:frozen.refs,
+      outputs:agentReplyOutputProjection(frozen.refs,this.assets.resolveInputs(input.projectId,frozen.refs).map(v=>v.value)),
+      historicalReplay:true}
+  }
+  private sealReply(input:FlowAgentRun,reply:FlowAgentReply,resumeDigest:string|undefined):FlowAgentReply {
+    if(resumeDigest) {
+      try {this.store.sealContinuation(input,resumeDigest,reply)}
+      catch {throw new AgentRuntimeError('FLOW_CONTINUATION_RESULT_UNKNOWN','receipt')}
+    }
+    return reply
+  }
+  /** Main-only method start: no confirmation flags or material/approval can be
+   * imported. Prior intent replays its pinned historical run, not a new graph. */
+  async runMethod(raw:unknown):Promise<FlowAgentReply> {
+    const {projectId,requestId,traceId,spanId,...selector}=MethodStartSchema.parse(raw)
+    if(!this.isActive(projectId))throw new AgentRuntimeError('FLOW_PROJECT_INACTIVE','definition')
+    const stored=this.store.byTask(projectId,requestId)
+    const selected = selector.coordinatorNodeId ?? stored?.nodeId
+    const file=selected?null:readStageRevisionProject(projectId)
+    const nodeId=selected??(file?selectReusableMethod(this.db,file,selector).coordinatorNodeId:null)
+    if(!nodeId)throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED','definition')
+    return this.runMethodOnCanvas({projectId,nodeId,requestId,traceId,spanId,action:'start'},selector)
+  }
+  /** Trusted transport supplies the actual authenticated principal through the
+   * exact ordinary request, not an identity or approval inherited from a package. */
+  async runMethodOnCanvas(run:unknown, exact:unknown):Promise<FlowAgentReply> {
+    const input=FlowAgentRunSchema.parse(run), selector=MethodSelectionSchema.parse(exact)
+    if(input.action!=='start'||(selector.coordinatorNodeId && selector.coordinatorNodeId!==input.nodeId))
+      throw new AgentRuntimeError('INVALID_INPUT','definition')
+    if(!this.isActive(input.projectId))throw new AgentRuntimeError('FLOW_PROJECT_INACTIVE','definition')
+    if(!isStageWorkspaceEnabled(this.db,input.projectId))throw new AgentRuntimeError('WORKSPACE_DISABLED','definition')
+    const prior=this.store.byTask(input.projectId,input.requestId)
+    let binding:ReusableMethodBinding|undefined
+    if(!prior){
+      const file=readStageRevisionProject(input.projectId)
+      if(!file)throw new AgentRuntimeError('FLOW_CANVAS_DIVERGED','definition')
+      binding=selectReusableMethod(this.db,file,{...selector,coordinatorNodeId:input.nodeId})
+      if(binding.coordinatorNodeId!==input.nodeId)throw new AgentRuntimeError('FLOW_METHOD_CANVAS_MISSING','definition')
+    }
+    return this.runOwned(input,{selector:{...selector,coordinatorNodeId:input.nodeId},binding})
+  }
+  async run(raw: unknown): Promise<FlowAgentReply> {
+    return this.runOwned(raw)
+  }
+  private async runOwned(raw: unknown,method?:TrustedMethodStart): Promise<FlowAgentReply> {
+    const input = FlowAgentRunSchema.parse(raw)
+    if(!method)this.file(input)
+    else if(!this.isActive(input.projectId))throw new AgentRuntimeError('FLOW_PROJECT_INACTIVE','definition')
     let run = this.store.latest(input.projectId, input.nodeId)
+    if(run){this.assertNoPendingStageRevision(run);if(run.stageRefreshRequired?.length)throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')}
     if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
     if (input.action === 'start') {
       // A retry can refer to any earlier run, even while the next run is occupied.
       const prior = this.store.byTask(input.projectId, input.requestId)
-      const disposition = classifyCoordinationStart(input, prior, run?.taskId)
+      const disposition = classifyCoordinationStart(methodStartDigestInput(input,method), prior, run?.taskId)
       if (disposition === 'conflict') throw new AgentRuntimeError('REQUEST_ID_CONFLICT', 'admission')
       if (prior) {
         if (disposition === 'historical') return this.reply(prior, true)
@@ -655,12 +1839,8 @@ export class FlowCoordinatorHost {
     }
     const resumeDigest = input.action === 'continue' ? coordinationResumeDigest(input) : undefined
     if (input.action === 'continue') {
-      const replay = this.store.continuation(run, input, resumeDigest!)
-      if (replay) {
-        if (this.active.has(taskKey(replay)))
-          throw new AgentRuntimeError('AGENT_TASK_BUSY', 'coordination')
-        return this.reply(replay, replay.taskId !== run?.taskId)
-      }
+      const replay=this.continuationReceipt(input)
+      if(replay)return replay
       if (
         !run ||
         run.state !== 'waiting' ||
@@ -672,14 +1852,57 @@ export class FlowCoordinatorHost {
           !isDispatchOnlyWait(run, this.store.lastEvent(run))))
         throw new AgentRuntimeError('FLOW_DISPATCH_REQUIRES_RECHECK', 'dispatch-control')
       const file = this.check(run)
+      const clock=sampleCoordinationClock(run,run.config.graph?.budgets.maxActiveMs,Date.now(),true)
+      if(clock.remainingMs<=0) {
+        const expired=run
+        this.db.transaction(()=>{
+          Object.assign(expired,clock.timing)
+          expired.state='failed';expired.code='AGENT_BUDGET_EXHAUSTED'
+          if(expired.stateConfig.transitions.some(e=>e.from===expired.phase && e.event==='flow.failed'))
+            this.store.event(expired,expired.taskId+':failed:'+expired.revision,'flow.failed',expired.revision)
+          this.store.save(expired);this.store.release(expired)
+        }).immediate()
+        this.emitCoordinationTerminal(expired,'failed',{projectId:expired.projectId,nodeId:expired.nodeId,
+          taskId:expired.taskId,traceId:input.traceId,spanId:input.spanId},{code:expired.code})
+        throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED','coordination')
+      }
+      if(run.code==='HUMAN_ADOPTION_REQUIRED') {
+        if(!input.humanConfirmed || !input.adoptionDigest)
+          throw new AgentRuntimeError('HUMAN_CONFIRMATION_REQUIRED','adoption')
+        if(this.adoptionPreview(run,{...input,expectedTaskId:run.taskId,expectedWaitRevision:run.waitRevision}).digest!==input.adoptionDigest)
+          throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+      } else if(input.adoptionDigest)throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
       // Reject a stale assignment before consuming the parent's event id or wait revision.
+      let boundHumanWaits=0,unsubmittedHumanWaits=0
+      const waitingChildren=run.children.filter(c=>c.state==='waiting')
       for (const child of run.children) {
         if (child.state !== 'waiting' || !run.config.graph?.nodes.some((node) =>
           node.nodeId === child.nodeId && node.kind === 'human-task'
         )) continue
         const meta = shape(file, child.nodeId).meta
-        if (this.store.ownedHumanWait(run, child.nodeId, meta)?.taskId !== child.taskId)
+        const binding=this.store.ownedHumanWait(run,child.nodeId,meta)
+        if (binding?.taskId !== child.taskId)
           throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT', 'resume')
+        boundHumanWaits++
+        if(!hasBoundHumanSubmission(meta,binding))unsubmittedHumanWaits++
+      }
+      // Ordinary polling of a pending todo is read-only; a window marker cannot create a decision.
+      if(waitingChildren.length && boundHumanWaits===waitingChildren.length &&
+          unsubmittedHumanWaits===boundHumanWaits && !input.contextMaterial && !input.dispatchResume && !input.adoptionDigest)
+        return this.reply(run)
+      if(run.code!=='HUMAN_ADOPTION_REQUIRED'&&!input.contextMaterial&&!input.dispatchResume) {
+        let unresolvedGates=0
+        for(const child of waitingChildren) {
+          const kind=run.config.graph?.nodes.find(n=>n.nodeId===child.nodeId)?.kind??'agent'
+          if(kind!=='agent'||run.reviews?.some(r=>r.responsibleNodeId===child.nodeId&&r.state==='human-wait'))continue
+          const current=this.specialists.inspect({projectId:run.projectId,nodeId:child.nodeId})
+          if(current?.state==='waiting'&&current.humanGate&&!this.specialists.hasHumanSubmission(
+            {projectId:run.projectId,nodeId:child.nodeId},child.taskId,current.waitRevision))
+            unresolvedGates++
+        }
+        // A distinct completed/decided sibling may be collected without approving anyone else.
+        if(unresolvedGates>0&&unresolvedGates===waitingChildren.length)
+          throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED','resume')
       }
       if (run.code === 'FLOW_CONTEXT_OVER_BUDGET' && !input.humanConfirmed)
         throw new AgentRuntimeError('HUMAN_CONFIRMATION_REQUIRED', 'resume')
@@ -698,7 +1921,7 @@ export class FlowCoordinatorHost {
             throw new AgentRuntimeError('FLOW_CONTEXT_OVER_BUDGET', 'graph-context')
         })()
       }
-    } else run = this.bind(input)
+    } else run = this.bind(input,method)
     const fixed = run!
     if (this.active.has(taskKey(fixed)))
       throw new AgentRuntimeError('AGENT_TASK_BUSY', 'coordination')
@@ -706,6 +1929,7 @@ export class FlowCoordinatorHost {
     this.active.set(taskKey(fixed), controller)
     this.activeRequests.set(controller, input.requestId)
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+    let eventAdmitted=false
     const context = {
       projectId: fixed.projectId,
       nodeId: fixed.nodeId,
@@ -729,10 +1953,29 @@ export class FlowCoordinatorHost {
         : input.externalClientId
           ? `agent:external:${input.externalClientId}` as const
           : 'agent:external'
-      this.emitTrustedEvent(
-        fixed, input.eventId ?? `${fixed.taskId}:start`, event, fixed.revision, actorSource,
-        input.action === 'continue' ? input.expectedWaitRevision : undefined, resumeDigest
-      )
+      const eventId=input.eventId??`${fixed.taskId}:start`
+      const eventRevision=fixed.revision
+      let adoptedEvent:string|undefined
+      if(input.adoptionDigest) {
+        this.db.transaction(()=>{
+          const latest=this.store.latest(input.projectId,input.nodeId)
+          if(!latest || latest.taskId!==fixed.taskId || latest.revision!==eventRevision ||
+              this.adoptionPreview(latest,{...input,expectedTaskId:input.expectedTaskId!,expectedWaitRevision:input.expectedWaitRevision!}).digest!==input.adoptionDigest)
+            throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+          const chosen=fixed.children.find(c=>c.adoptionPending)!
+          chosen.adoptionDecision={eventId,digest:input.adoptionDigest!,waitRevision:fixed.waitRevision}
+          chosen.state='completed';chosen.humanDecided=true;delete chosen.adoptionPending
+          fixed.code=undefined
+          this.store.event(fixed,eventId,event,eventRevision,actorSource,input.expectedWaitRevision,resumeDigest)
+          adoptedEvent=chosen.taskId+':adopted'
+          this.store.event(fixed,adoptedEvent,'agent.completed',fixed.revision,'agent:'+chosen.nodeId as `agent:${string}`)
+        }).immediate()
+        eventAdmitted=true
+      }
+      this.emitTrustedEvent(fixed,eventId,event,eventRevision,actorSource,
+        input.action==='continue'?input.expectedWaitRevision:undefined,resumeDigest)
+      eventAdmitted=true
+      if(adoptedEvent) this.emitTrustedEvent(fixed,adoptedEvent,'agent.completed',eventRevision+1)
       fixed.state = 'running'
       if (fixed.code === 'FLOW_CONTEXT_OVER_BUDGET') fixed.code = undefined
       fixed.paused = false
@@ -771,7 +2014,7 @@ export class FlowCoordinatorHost {
         this.store.save(current)
         this.store.release(current)
         this.emitCoordinationTerminal(current, 'failed', context, { code })
-        return this.reply(current)
+        return this.sealReply(input,this.reply(current),resumeDigest)
       }
       if (terminal(current)) this.store.release(current)
       this.emitCoordinationTerminal(
@@ -780,8 +2023,10 @@ export class FlowCoordinatorHost {
         context,
         { code: current.code }
       )
-      return this.reply(current)
+      return this.sealReply(input,this.reply(current),resumeDigest)
     } catch (error) {
+      if(error instanceof AgentRuntimeError && error.code==='FLOW_CONTINUATION_RESULT_UNKNOWN')throw error
+      if(!eventAdmitted && input.adoptionDigest)throw error
       const current = this.store.byTask(fixed.projectId, fixed.taskId)!
       if (current.state !== 'cancelled') {
         const abortCode = controller.signal.aborted && controller.signal.reason instanceof AgentRuntimeError
@@ -802,7 +2047,7 @@ export class FlowCoordinatorHost {
         context,
         { phase: 'coordination', code: current.code }
       )
-      if (current.state === 'cancelled') return this.reply(current)
+      if (current.state === 'cancelled') return this.sealReply(input,this.reply(current),resumeDigest)
       throw error
     } finally {
       clearTimeout(deadlineTimer)
@@ -1173,6 +2418,11 @@ export class FlowCoordinatorHost {
         const envelope = this.professional.prepare(stage, candidate, run.nodeId)
         if (envelope) (envelopes ??= new Map()).set(stage.nodeId, envelope)
       }
+      if(run.stageRefresh&&stage&&isRefreshCollaborative(stage)){
+        if(!candidate.humanGatePolicy?.allowed.includes('approve'))
+          throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED','selective-refresh')
+        candidate.humanGatePolicy={allowed:['approve']}
+      }
     }
     const waves = assignmentWaves(
       assignments,
@@ -1222,7 +2472,10 @@ export class FlowCoordinatorHost {
         ...(candidates.get(assignment.nodeId)?.piSkillTaskPin
           ? { piSkillTaskPin: candidates.get(assignment.nodeId)!.piSkillTaskPin }
           : {}),
-        ...(childRoutedInputEdgeIds ? { routedInputEdgeIds: childRoutedInputEdgeIds } : {})
+        ...(childRoutedInputEdgeIds ? {
+          routedInputEdgeIds: childRoutedInputEdgeIds,
+          publicationInputEdges: freezePublicationInputs(file.edges, assignment.nodeId, childRoutedInputEdgeIds)
+        } : {})
       }
     })
     run.children.push(...children)
@@ -1449,19 +2702,16 @@ export class FlowCoordinatorHost {
     this.assertAdoptedChildren(run)
     if (run.config.executionMode === 'graph') {
       const skipped = new Set(run.skippedNodeIds ?? [])
+      const graph = run.config.graph!
+      const roundFor = this.graphRoundFor(run, loopBodyInfo(graph), run.loopIterations ?? {})
       const expected = run.childIds.filter((id) => !skipped.has(id))
       if (
-        expected.some(
-          (nodeId) =>
-            !run.children.some(
-              (child) => child.nodeId === nodeId && child.state === 'completed'
-            )
-        ) ||
-        run.children.some(
-          (child) =>
-            child.state !== 'completed' &&
-            !(child.state === 'skipped' && skipped.has(child.nodeId))
-        )
+        expected.some((nodeId) => !run.children.some((child) =>
+          child.nodeId === nodeId && child.state === 'completed' &&
+          (child.round ?? 1) === roundFor(nodeId)
+        )) ||
+        run.children.some((child) => child.state !== 'completed' &&
+          !(child.state === 'skipped' && this.verifiedExecutionSkip(run, child)))
       )
         throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'graph-complete')
       return
@@ -1619,47 +2869,26 @@ export class FlowCoordinatorHost {
     signal: AbortSignal
   ): Promise<boolean> {
     const graph = flowBusinessGraph(run.config.graph!)
-    // BL-21：capability 的「AI 产出、人采用」——人工点击继续即采用上一份交付。
-    if (run.code === 'HUMAN_ADOPTION_REQUIRED') {
-      if (!input.humanConfirmed)
-        throw new AgentRuntimeError('HUMAN_CONFIRMATION_REQUIRED', 'graph-adoption')
-      const adopted = run.children.find((child) => child.adoptionPending)
-      if (adopted) {
-        adopted.state = 'completed'
-        adopted.humanDecided = true
-        delete adopted.adoptionPending
-        run.code = undefined
-        this.emitTrustedEvent(run, `${adopted.taskId}:adopted`, 'agent.completed', run.revision)
-        this.store.save(run)
-        this.checkProfessionalDeliveries(run, true)
-      }
-    }
+    // The parent consumes the exact adoption atomically at admission; no graph step can imply approval.
+    if (run.code === 'HUMAN_ADOPTION_REQUIRED')
+      throw new AgentRuntimeError('HUMAN_CONFIRMATION_REQUIRED','graph-adoption')
     const file = this.check(run)
     const isRequiredInput = this.requiredGraphInput(file, graph)
     this.recordStageDeliveries(run)
     const bodies = loopBodyInfo(graph)
     const loopIterations = { ...(run.loopIterations ?? {}) }
-    // BL-11 / AF-8.4b：子图循环体按「当前轮次」计算交付；其他节点按全局交付。
-    let delivered = this.roundScopedDelivered(run, bodies, loopIterations)
-    // ⑥审核门禁：通过的审核节点视为已交付（下游受控节点据此放行）。
-    for (const review of run.reviews ?? []) {
-      if (review.state === 'passed') delivered.add(review.nodeId)
+    // All routing facts must describe the same round, including verified execution skips.
+    let snapshot = this.graphRoutingSnapshot(run, bodies, loopIterations)
+    const routeSnapshot = (): ReturnType<typeof nextReadyNodes> =>
+      nextReadyNodes(graph, snapshot.facts, snapshot.delivered, loopIterations,
+        isRequiredInput, snapshot.executionSkipped)
+    let route = routeSnapshot()
+    if (this.advanceLoopRounds(run, graph, snapshot.facts, snapshot.delivered,
+      bodies, loopIterations, new Set(route.skipped))) {
+      snapshot = this.graphRoutingSnapshot(run, bodies, loopIterations)
+      route = routeSnapshot()
     }
-    let facts = this.graphFacts(run, { bodies, loopIterations })
-    const executionSkipped = this.executionSkipped(run, bodies, loopIterations)
-    let route = nextReadyNodes(
-      graph, facts, delivered, loopIterations, isRequiredInput, executionSkipped
-    )
-    // 一轮 body 出口全部交付或跳过后评估退出条件；不满足且未达上限则开下一轮。
-    if (this.advanceLoopRounds(
-      run, graph, facts, delivered, bodies, loopIterations, new Set(route.skipped)
-    )) {
-      delivered = this.roundScopedDelivered(run, bodies, loopIterations)
-      facts = this.graphFacts(run, { bodies, loopIterations })
-      route = nextReadyNodes(
-        graph, facts, delivered, loopIterations, isRequiredInput, executionSkipped
-      )
-    }
+    const { facts, delivered, executionSkipped } = snapshot
     run.skippedNodeIds = route.skipped
     run.stalledNodeIds = undefined
     const { edgeState } = flowRouteState(
@@ -1675,16 +2904,7 @@ export class FlowCoordinatorHost {
       }
       // Legacy graphs preserve their historical single-exit projection.
       // 出口可能是审核节点（交付物=被审核通过的固定版本）或普通子节点。
-      const exitReview = (run.reviews ?? []).find(
-        (review) => graph.exits.includes(review.nodeId) && review.state === 'passed' && review.decision
-      )
-      const exitChild = [...run.children]
-        .reverse()
-        .find(
-          (child) =>
-            graph.exits.includes(child.nodeId) && child.state === 'completed' && child.outputs.length
-        )
-      const exitOutputs = exitReview?.decision?.subjects ?? exitChild?.outputs
+      const exitOutputs = this.currentLegacyGraphExit(run, graph, this.graphRoundFor(run, bodies, loopIterations))
       if (!exitOutputs) throw new AgentRuntimeError('FLOW_CHILD_BLOCKED', 'graph-complete')
       return this.completeRoutedFlow(run, exitOutputs)
     }
@@ -1928,7 +3148,7 @@ export class FlowCoordinatorHost {
         if (node.type !== 'composite') return true
         const manifest = readCompositeInstanceManifest(shape(file, nodeId))
         return !manifest?.inputs.some((port) =>
-          `in-${port.id}` === portId && port.defaultValue !== undefined
+          `in-${port.id}` === portId && compositeDefaultInputValue(port) !== null
         )
       },
       assets: this.assets
@@ -2032,21 +3252,87 @@ export class FlowCoordinatorHost {
       if (node.type !== 'composite') return true
       const manifest = readCompositeInstanceManifest(shape(file, nodeId))
       return !manifest?.inputs.some((port) =>
-        `in-${port.id}` === portId && port.defaultValue !== undefined
+        `in-${port.id}` === portId && compositeDefaultInputValue(port) !== null
       )
     }
   }
 
-  private executionSkipped(
+  private graphRoundFor(
     run: CoordinationRun, bodies: Map<string, LoopBodyInfo>, loopIterations: Record<string, number>
-  ): Set<string> {
-    return new Set(run.children
-      .filter((child) => {
-        if (child.state !== 'skipped') return false
-        const body = [...bodies.values()].find((info) => info.body.has(child.nodeId))
-        return !body || (child.round ?? 1) === (loopIterations[body.carrierId] ?? 1)
-      })
-      .map((child) => child.nodeId))
+  ): (id: string) => number {
+    const carrierOf = new Map<string, string>()
+    for (const [carrier, info] of bodies)
+      for (const id of info.body) carrierOf.set(id, carrier)
+    const loopIds = new Set(run.config.graph?.nodes.filter((node) => node.loop).map((node) => node.nodeId))
+    return (id) => loopIterations[carrierOf.get(id) ?? (loopIds.has(id) ? id : '')] ?? 1
+  }
+
+  private verifiedExecutionSkip(run: CoordinationRun, child: CoordinationRun['children'][number]): boolean {
+    if (child.state !== 'skipped' || child.outputs.length) return false
+    const rows = this.db.prepare(
+      "SELECT command_json,receipt_json,command_id,run_id FROM flow_commands WHERE project_id=? AND task_id=? AND target_node_id=? AND state='skipped' AND admitted=1"
+    ).all(run.projectId, child.taskId, child.nodeId) as {
+      command_json: string; receipt_json: string; command_id: string; run_id: string
+    }[]
+    return rows.some((row) => {
+      try {
+        const command = NodeExecuteCommandSchema.parse(JSON.parse(row.command_json))
+        const receipt = JSON.parse(row.receipt_json) as FlowCommandReceipt
+        return command.projectId === run.projectId && command.taskId === child.taskId &&
+          command.targetNodeId === child.nodeId && command.agentNodeId === run.nodeId &&
+          command.parentCoordinatorTaskId === run.taskId && command.commandId === row.command_id &&
+          receipt.projectId === run.projectId && receipt.targetNodeId === child.nodeId &&
+          receipt.taskId === child.taskId && receipt.commandId === command.commandId &&
+          receipt.runId === row.run_id && receipt.state === 'skipped' &&
+          receipt.code === 'FLOW_EXECUTION_SKIPPED' && !!receipt.nodeExecutionId &&
+          !!receipt.inputFingerprint && receipt.outputRefs.length === 0
+      } catch { return false }
+    })
+  }
+
+  /** Preserve legacy one-exit ordering, but never promote obsolete round data. */
+  private currentLegacyGraphExit(
+    run: CoordinationRun, graph: FlowGraph, roundFor: (id: string) => number
+  ): AgentFlowAssetRef[] | undefined {
+    const eligible = (id: string): boolean => graph.exits.includes(id) && !run.skippedNodeIds?.includes(id)
+    const latest = new Map(run.children.filter((child) =>
+      child.state === 'completed' && (child.round ?? 1) === roundFor(child.nodeId)
+    ).map((child) => [child.nodeId, child]))
+    const reviewed = [...(run.reviews ?? [])].reverse().find((review) =>
+      eligible(review.nodeId) && review.state === 'passed' && review.decision?.passed &&
+      review.decision.subjects.length && (!review.responsibleNodeId ||
+      !run.childIds.includes(review.responsibleNodeId) || review.decision.subjects.every((subject) =>
+        latest.get(review.responsibleNodeId!)?.outputs.some((ref) =>
+          canonicalFlowJson(ref) === canonicalFlowJson(subject)))))
+    return reviewed?.decision?.subjects ?? [...run.children].reverse().find((child) =>
+      eligible(child.nodeId) && latest.get(child.nodeId) === child && child.outputs.length
+    )?.outputs
+  }
+
+  private assertExitReceipt(run: CoordinationRun): void {
+    assertScopedExitReceipt(run)
+    const graph = run.config.graph
+    if (!graph || graph.inputProtocol === 'scoped-v2' || !graph.nodes.some((n) => n.loop)) return
+    const roundFor = this.graphRoundFor(run, loopBodyInfo(graph), run.loopIterations ?? {})
+    const expected = this.currentLegacyGraphExit(run, graph, roundFor)
+    if (!expected || canonicalFlowJson(expected) !== canonicalFlowJson(run.outputs))
+      throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'graph-replay')
+  }
+
+  private graphRoutingSnapshot(
+    run: CoordinationRun, bodies: Map<string, LoopBodyInfo>, loopIterations: Record<string, number>
+  ): { delivered: Set<string>; facts: StageEntryFacts; executionSkipped: Set<string> } {
+    const roundFor = this.graphRoundFor(run, bodies, loopIterations)
+    const facts = this.graphFacts(run, { bodies, loopIterations })
+    const delivered = new Set(facts.deliveries.map((delivery) => delivery.nodeId))
+    const executionSkipped = new Set<string>()
+    for (const child of run.children) {
+      if (run.stageRefreshRequired?.includes(child.nodeId)||child.state !== 'skipped' || (child.round ?? 1) !== roundFor(child.nodeId)) continue
+      if (!this.verifiedExecutionSkip(run, child))
+        throw new AgentRuntimeError('FLOW_TASK_CHECKPOINT_UNCONFIRMED', 'graph-route')
+      executionSkipped.add(child.nodeId)
+    }
+    return { delivered, facts, executionSkipped }
   }
 
   private previousMaterialReservation(run: CoordinationRun, file: ProjectFile): number {
@@ -2058,11 +3344,9 @@ export class FlowCoordinatorHost {
     if (!node) throw new AgentRuntimeError('FLOW_GRAPH_SCOPE_INVALID', 'graph-context')
     const bodies = loopBodyInfo(graph)
     const iterations = run.loopIterations ?? {}
-    const facts = this.graphFacts(run, { bodies, loopIterations: iterations })
-    const delivered = this.roundScopedDelivered(run, bodies, iterations)
-    for (const review of run.reviews ?? []) if (review.state === 'passed') delivered.add(review.nodeId)
+    const { facts, delivered, executionSkipped } = this.graphRoutingSnapshot(run, bodies, iterations)
     const { edgeState } = flowRouteState(graph, facts, delivered, iterations,
-      this.requiredGraphInput(file, graph), this.executionSkipped(run, bodies, iterations))
+      this.requiredGraphInput(file, graph), executionSkipped)
     const body = [...bodies.values()].find((loop) => loop.body.has(stage.nodeId))
     const round = body ? (iterations[body.carrierId] ?? 1) : iterations[stage.nodeId]
     const taskId = this.graphStageTaskId(run, stage.nodeId, round)
@@ -2140,9 +3424,9 @@ export class FlowCoordinatorHost {
           }
           // Never commit an alias while merely estimating the human wait. A later layout
           // save may advance graphVersion, but must not conflict with a phantom first submit.
-          if (mode === 'preview') value = this.assets.previewSubmission(request)
+          if (mode === 'preview') value = this.assets.previewForFlow(request)
           else {
-            const version = this.assets.submit(request)
+            const version = this.assets.submitForFlow(request)
             ref = version.ref
             value = version.value
           }
@@ -2196,9 +3480,10 @@ export class FlowCoordinatorHost {
     facts: StageEntryFacts,
     edgeState: ReturnType<typeof flowRouteState>['edgeState'],
     loopIterations: Record<string, number>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    beforeRefreshEffect?: () => ProjectFile
   ): Promise<boolean> {
-    const file = this.check(run)
+    const file = beforeRefreshEffect ? beforeRefreshEffect() : this.check(run)
     const node = file.nodes.find((item) => item.id === next.nodeId)
     if (!node) throw new AgentRuntimeError('FLOW_GRAPH_SCOPE_INVALID', 'graph-capability')
     const capabilityBody = [...loopBodyInfo(graph).values()].find((info) =>
@@ -2320,7 +3605,7 @@ export class FlowCoordinatorHost {
       )
       if (!ref) {
         try {
-          ref = this.assets.submit({
+          ref = this.assets.submitForFlow({
             projectId: run.projectId,
             nodeId: edge.from.nodeId,
             portId: edge.from.portId,
@@ -2372,6 +3657,7 @@ export class FlowCoordinatorHost {
       },
       { attributes: { carrierNodeId: next.nodeId, kind: 'capability', inputCount: inputs.length } }
     )
+    beforeRefreshEffect?.()
     const receipt = await this.specialists.executeNodeCommand(
       {
         schemaVersion: 1,
@@ -2450,9 +3736,10 @@ export class FlowCoordinatorHost {
     graph: FlowGraph,
     facts: StageEntryFacts,
     edgeState: ReturnType<typeof flowRouteState>['edgeState'],
-    signal: AbortSignal
+    signal: AbortSignal,
+    refreshEffect?:()=>ProjectFile
   ): Promise<boolean> {
-    const file = this.check(run)
+    const file = refreshEffect?refreshEffect():this.check(run)
     const node = file.nodes.find((item) => item.id === next.nodeId)
     if (!node) throw new AgentRuntimeError('FLOW_GRAPH_SCOPE_INVALID', 'graph-human-task')
     const humanBody = [...loopBodyInfo(graph).values()].find((info) =>
@@ -2519,7 +3806,7 @@ export class FlowCoordinatorHost {
           // Prefer the original delivery. Logical Agent outputs may need a canvas alias, once.
           const ref = upstream.outputs.find((output) =>
             output.sourceNodeId === edge.from.nodeId && output.sourcePortId === edge.from.portId
-          ) ?? this.assets.submit({
+          ) ?? this.assets.submitForFlow({
             projectId: run.projectId,
             nodeId: edge.from.nodeId,
             portId: edge.from.portId,
@@ -2561,6 +3848,13 @@ export class FlowCoordinatorHost {
     )
     let receipt
     try {
+      if(refreshEffect){
+        const fresh=refreshEffect(),freshMeta=shape(fresh,next.nodeId).meta
+        const pinned=humanTaskAttempt(commandId,submitted?freshMeta?.humanTaskPending:undefined)
+        if(!child.humanTaskAttempt||canonicalFlowJson(pinned)!==canonicalFlowJson(child.humanTaskAttempt)||
+          (submitted&&(!binding||!hasBoundHumanSubmission(freshMeta,binding))))
+          throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT','selective-refresh')
+      }
       receipt = await this.specialists.executeNodeCommand(
         {
           schemaVersion: 1,
@@ -2602,8 +3896,13 @@ export class FlowCoordinatorHost {
     if ((receipt as typeof receipt & { effectiveInputPlanHash?: string }).effectiveInputPlanHash !== scopedPlan?.hash)
       throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'effective-input-plan')
     if (receipt.state === 'committed') {
-      if (!submitted || !matchesAppliedHumanSubmission(child, shape(this.check(run), next.nodeId).meta))
+      if (!submitted || !matchesAppliedHumanSubmission(child, shape(refreshEffect?refreshEffect():this.check(run), next.nodeId).meta))
         throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'graph-human-task')
+      if(refreshEffect){
+        const a=child.humanTaskAttempt
+        if(!a?.submissionHash||!child.refreshHumanOpen)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+        child.refreshHumanApplied={commandId:a.commandId,submissionHash:a.submissionHash}
+      }
       delete child.humanTaskAttempt
       child.state = 'completed'
       child.outputs = receipt.outputRefs
@@ -2613,9 +3912,14 @@ export class FlowCoordinatorHost {
       return true
     }
     if (receipt.state === 'skipped' && receipt.code === 'FLOW_EXECUTION_SKIPPED') {
-      const wait = verifyHumanTaskWait(run.taskId, child, shape(this.check(run), next.nodeId).meta)
+      const wait = verifyHumanTaskWait(run.taskId, child, shape(refreshEffect?refreshEffect():this.check(run), next.nodeId).meta)
       child.humanTaskWaitRevision = wait.binding.waitRevision
       child.humanTaskViewHash = wait.viewHash
+      if(refreshEffect){
+        if(submitted||!child.humanTaskAttempt||child.humanTaskAttempt.submissionHash)
+          throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+        child.refreshHumanOpen={commandId:child.humanTaskAttempt.commandId}
+      }
       delete child.humanTaskAttempt
       child.state = 'waiting'
       this.store.save(run)
@@ -2636,38 +3940,6 @@ export class FlowCoordinatorHost {
         : receipt.code ?? 'FLOW_CHILD_BLOCKED',
       'graph-human-task'
     )
-  }
-
-  /**
-   * BL-11 / AF-8.4b：v2 循环体的「当前轮次交付」。
-   * body 内节点只认本轮的 completed 子任务；上一轮历史不参与本轮路由。
-   */
-  private roundScopedDelivered(
-    run: CoordinationRun,
-    bodies: Map<string, LoopBodyInfo>,
-    loopIterations: Record<string, number>
-  ): Set<string> {
-    const carrierOf = new Map<string, string>()
-    for (const [carrierId, info] of bodies)
-      for (const id of info.body) carrierOf.set(id, carrierId)
-    const v1LoopIds = new Set(
-      (run.config.graph?.nodes ?? [])
-        .filter((node) => node.loop && !node.loop.body)
-        .map((node) => node.nodeId)
-    )
-    const delivered = new Set<string>()
-    for (const child of run.children) {
-      if (child.state !== 'completed') continue
-      const carrier = carrierOf.get(child.nodeId)
-      if (!carrier) {
-        if (v1LoopIds.has(child.nodeId) &&
-            (child.round ?? 1) !== (loopIterations[child.nodeId] ?? 1)) continue
-        delivered.add(child.nodeId)
-        continue
-      }
-      if ((child.round ?? 1) === (loopIterations[carrier] ?? 1)) delivered.add(child.nodeId)
-    }
-    return delivered
   }
 
   /**
@@ -2705,19 +3977,10 @@ export class FlowCoordinatorHost {
     run: CoordinationRun,
     scope?: { bodies: Map<string, LoopBodyInfo>; loopIterations: Record<string, number> }
   ): StageEntryFacts {
-    const carrierOf = new Map<string, string>()
-    if (scope)
-      for (const [carrierId, info] of scope.bodies)
-        for (const id of info.body) carrierOf.set(id, carrierId)
+    const roundFor = scope && this.graphRoundFor(run, scope.bodies, scope.loopIterations)
     const latestByNode = new Map<string, (typeof run.children)[number]>()
     for (const child of run.children) {
-      if (child.state !== 'completed') continue
-      const carrier = carrierOf.get(child.nodeId)
-      if (
-        carrier &&
-        (child.round ?? 1) !== (scope!.loopIterations[carrier] ?? 1)
-      )
-        continue
+      if (run.stageRefreshRequired?.includes(child.nodeId)||child.state !== 'completed' || (roundFor && (child.round ?? 1) !== roundFor(child.nodeId))) continue
       latestByNode.set(child.nodeId, child)
     }
     const deliveries: StageDeliveryFact[] = []
@@ -2744,8 +4007,19 @@ export class FlowCoordinatorHost {
     }
     // ⑥审核门禁：审核通过即视为该审核节点"已交付"（交付物=被审核通过的固定版本资产），
     // 下游受控节点据此放行；驳回/待审不交付，下游边不触发。返工由 reviews.step 控制。
+    const effectiveReviews: StageEntryFacts['reviews'] = []
     for (const review of run.reviews ?? []) {
-      if (review.state !== 'passed' || !review.decision) continue
+      if(run.stageRefreshRequired?.includes(review.nodeId))continue
+      if (review.state !== 'passed') {
+        effectiveReviews.push({nodeId: review.nodeId, state: review.state})
+        continue
+      }
+      const owner = review.responsibleNodeId && latestByNode.get(review.responsibleNodeId)
+      const isChild = !!review.responsibleNodeId && run.childIds.includes(review.responsibleNodeId)
+      if (!review.decision?.passed || !review.decision.subjects.length ||
+          (isChild && (!owner || !review.decision.subjects.every((subject) =>
+            owner.outputs.some((ref) => canonicalFlowJson(ref) === canonicalFlowJson(subject)))))) continue
+      effectiveReviews.push({nodeId: review.nodeId, state: review.state})
       const versions = this.assets.resolveInputs(run.projectId, review.decision.subjects)
       deliveries.push({
         stageKey: review.nodeId,
@@ -2756,7 +4030,7 @@ export class FlowCoordinatorHost {
     }
     return {
       deliveries,
-      reviews: (run.reviews ?? []).map((review) => ({ nodeId: review.nodeId, state: review.state }))
+      reviews: effectiveReviews
     }
   }
 
@@ -2766,7 +4040,7 @@ export class FlowCoordinatorHost {
     const deliveries: StageDeliveryFact[] = []
     for (const child of run.children) {
       const stage = stageByNode.get(child.nodeId)
-      if (!stage || child.state !== 'completed') continue
+      if (!stage || run.stageRefreshRequired?.includes(child.nodeId) || child.state !== 'completed') continue
       const versions = this.assets.resolveInputs(run.projectId, child.outputs)
       deliveries.push({
         stageKey: stage.stageKey,
@@ -2782,7 +4056,7 @@ export class FlowCoordinatorHost {
     }
     return {
       deliveries,
-      reviews: (run.reviews ?? []).map((review) => ({ nodeId: review.nodeId, state: review.state }))
+      reviews: (run.reviews ?? []).filter(review=>!run.stageRefreshRequired?.includes(review.nodeId)).map((review) => ({ nodeId: review.nodeId, state: review.state }))
     }
   }
 
@@ -2847,7 +4121,7 @@ export class FlowCoordinatorHost {
     const reviewsPassed = !(run.reviews ?? []).some((review) => review.state !== 'passed')
     for (const child of run.children) {
       const stage = stageByNode.get(child.nodeId)
-      if (!stage || child.state !== 'completed' || !child.outputs.length) continue
+      if (!stage||child.state!=='completed'||!child.outputs.length||run.children.findLast(x=>x.nodeId===child.nodeId)?.taskId!==child.taskId||run.stageRefreshRequired?.includes(child.nodeId)) continue
       if (run.config.graph?.nodes.some((node) => node.nodeId === child.nodeId && node.professional) &&
           !child.professionalDelivery) continue
       if (records.some((record) => record.taskId === child.taskId && !record.stale)) continue
@@ -2927,6 +4201,72 @@ export class FlowCoordinatorHost {
     }
   }
 
+  /** Read-only adoption assessment. Never call legacy rework, record deliveries, or dispatch. */
+  stageRevisionPlan(run:CoordinationRun,nodeId:string,newTaskId:string,existingGate:boolean):{
+    affected:string[];retained:string[];plan?:HostedEffectiveInputPlanReceipt
+  } {
+    this.assertNoPendingStageRevision(run)
+    const file=this.check(run),graph=run.config.graph,stage=graph?.nodes.find(n=>n.nodeId===nodeId)
+    if(!graph||graph.inputProtocol!=='scoped-v2'||run.config.executionMode!=='graph'||!stage||stage.kind!=='agent'||!stage.professional||stage.professional.approval!=='human'||stage.piSkillMethod||graph.exits.includes(nodeId)||run.stageRevision||this.active.has(taskKey(run)))
+      throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    if(this.store.latest(run.projectId,run.nodeId)?.taskId!==run.taskId||(existingGate?run.state!=='waiting':!['completed','waiting'].includes(run.state)&&!(run.state==='blocked'&&run.code==='FLOW_STAGE_REFRESH_REQUIRED'&&run.stageRefreshRequired?.length)))throw new AgentRuntimeError('FLOW_STAGE_REVISION_CONFLICT','stage-revision')
+    const child=run.children.findLast(c=>c.nodeId===nodeId)
+    if(!child||(existingGate?child.state!=='waiting':child.state!=='completed'))throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNVERIFIED','stage-revision')
+    if(run.children.some(c=>!['completed','failed','cancelled','skipped'].includes(c.state)&&!(existingGate&&c.taskId===child.taskId)))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
+    this.assertRevisionCommandsKnown(run)
+    for(const id of run.scopeIds){const owner=this.store.owner(run.projectId,id);if(owner&&owner!==run.taskId||existingGate&&owner!==run.taskId)throw new AgentRuntimeError('FLOW_CONTROL_OCCUPIED','stage-revision')}
+    const scope=this.reworkTargets(run,nodeId);if(!scope)throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const business=flowBusinessGraph(graph),affected=scope.affected.map(x=>x.nodeId).filter(id=>id!==nodeId&&business.nodes.some(n=>n.nodeId===id))
+    // Current text/JSON slice excludes loop dependencies and own AI-review; never guess approval.
+    if([...loopBodyInfo(graph).values()].some(x=>x.body.has(nodeId)||affected.some(id=>x.body.has(id)))||stage.loop||run.reviews?.some(x=>x.responsibleNodeId===nodeId))throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const retained=business.nodes.map(n=>n.nodeId).filter(id=>id!==nodeId&&!affected.includes(id))
+    const blocker=reworkBudgetBlock(run,affected.length+1,Date.now())
+    if(blocker||(run.revisionOrdinal??0)>=10)throw new AgentRuntimeError(blocker??'FLOW_REWORK_BUDGET_EXHAUSTED','stage-revision')
+    if(existingGate)return {affected,retained}
+    const iterations=run.loopIterations??{},bodies=loopBodyInfo(business)
+    const {facts,delivered,executionSkipped}=this.graphRoutingSnapshot(run,bodies,iterations)
+    const {edgeState}=flowRouteState(business,facts,delivered,iterations,this.requiredGraphInput(file,business),executionSkipped)
+    const plan=this.compileScopedStage(run,file,stage,newTaskId,edgeState,child.round)
+    if(plan.receipt.blocking)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
+    return {affected,retained,plan}
+  }
+  assertRevisionCommandsKnown(run:CoordinationRun):void {
+    // A local external dispatch owns an independent taskId. Do not release or
+    // republish a controlled target while that exact project's command is unknown.
+    const rows=this.db.prepare("SELECT task_id,target_node_id FROM flow_commands WHERE project_id=? AND state IN ('pending','unknown')").all(run.projectId) as {task_id:string;target_node_id:string}[]
+    const tasks=new Set([run.taskId,...run.children.map(c=>c.taskId)]), scope=new Set(run.scopeIds)
+    if(rows.some(row=>tasks.has(row.task_id)||scope.has(row.target_node_id)))throw new AgentRuntimeError('FLOW_COMMAND_OUTCOME_UNKNOWN','stage-revision')
+  }
+  /** A reoccupies legal scope and compiles a new, exact task plan; existing formal refs stay live. */
+  prepareStageRevision(run:CoordinationRun,nodeId:string,taskId:string,revisionId:string,baseRef:AgentFlowAssetRef,baseDigest:string,expectedPlanHash:string):AgentTaskSnapshot {
+    if(!this.db.inTransaction)throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const assessed=this.stageRevisionPlan(run,nodeId,taskId,false)
+    if(!assessed.plan||assessed.plan.hash!==expectedPlanHash)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
+    const old=run.children.findLast(c=>c.nodeId===nodeId),node=run.config.graph?.nodes.find(n=>n.nodeId===nodeId),scoped=node?.scopedInputs,budget=scoped?.requestBudgetBytes
+    if(!old||!node||!scoped||typeof budget!=='number'||!Number.isSafeInteger(budget)||budget<=0)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
+    const round=(old.stageRevisionRound??1)+1
+    this.store.reoccupy(run,run.scopeIds)
+    const candidate=this.specialists.describeScopedAssignment({projectId:run.projectId,nodeId,requestId:taskId,traceId:run.traceId,spanId:run.spanId,action:'start'}, {coordinatorTaskId:run.taskId,plan:assessed.plan,requestBudgetBytes:budget,observations:scoped.observations})
+    this.bindAssignmentHumanGate(run,candidate)
+    if(!candidate.humanGatePolicy?.allowed.includes('edit'))throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED','stage-revision')
+    candidate.humanGatePolicy={allowed:['edit']}
+    candidate.revisionOf={revisionId,oldTaskId:old.taskId,round,baseRef,baseDigest}
+    const envelope=this.professional.prepare(node,candidate,run.nodeId)
+    run.children.push({nodeId,taskId,goal:old.goal,completion:old.completion,inputs:candidate.directInputs,state:'waiting',outputs:[],round:old.round,stageRevisionRound:round,effectiveInputPlan:assessed.plan,executionEnvelope:envelope,publicationInputEdges:old.publicationInputEdges})
+    run.stageRevision={revisionId,oldTaskId:old.taskId,newTaskId:taskId};run.revisionOrdinal=(run.revisionOrdinal??0)+1
+    run.state='waiting';run.waitRevision++
+    // Durable state event only: no renderer publication in transaction A.
+    this.store.event(run,`stage-revision:${revisionId}:A`,'flow.rework',run.revision,'system')
+    return candidate
+  }
+  submitWorkspaceEdit(input:import('../../shared/agent-flow/desktop-tasks').FlowAgentCollaboration):FlowAgentReply['refs']{
+    return this.specialists.submitStageRevisionEdit(input)
+  }
+  async publishStageRevision(grant:AgentPublication):Promise<void>{await this.publish(grant,AbortSignal.timeout(30000))}
+  private assertNoPendingStageRevision(run:CoordinationRun):void {
+    if(run.stageRevision||run.stageRefresh||this.db.prepare("SELECT 1 FROM flow_stage_revisions WHERE project_id=? AND run_id=? AND phase='published'").get(run.projectId,run.taskId))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
+  }
+
   previewStageRework(input: Identity, stageKey: string): FlowStageReworkImpact | null {
     const run = this.store.latest(input.projectId, input.nodeId)
     if (!run) return null
@@ -3002,6 +4342,8 @@ export class FlowCoordinatorHost {
     const impact = this.previewStageRework(input, stageKey)
     if (!run || !impact)
       throw new AgentRuntimeError('FLOW_STAGE_REWORK_UNSUPPORTED', 'rework')
+    this.assertNoPendingStageRevision(run)
+    if(run.stageRefreshRequired?.length)throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     if (!impact.canRework)
       throw new AgentRuntimeError(impact.blockedReason ?? 'FLOW_STAGE_REWORK_BUSY', 'rework')
     this.check(run)
@@ -3310,6 +4652,11 @@ export class FlowCoordinatorHost {
             observed = true
             continue
           }
+          if (child.state === 'skipped') {
+            if (this.verifiedExecutionSkip(run, child)) observed = true
+            else reasons.push('FLOW_TASK_CHECKPOINT_UNCONFIRMED')
+            continue
+          }
           const committedRow = this.db.prepare(
             "SELECT receipt_json FROM flow_commands WHERE project_id=? AND task_id=? AND state='committed'"
           ).get(run.projectId, child.taskId) as { receipt_json: string } | undefined
@@ -3430,6 +4777,7 @@ export class FlowCoordinatorHost {
               projectId: run.projectId,
               nodeId: child.nodeId,
               taskId: child.taskId,
+              ...(child.publicationInputEdges ? {inputEdges: child.publicationInputEdges} : {}),
               semanticRevision: projectSemanticRevision(this.check(run)),
               traceId: input.traceId,
               spanId: input.spanId
@@ -3469,7 +4817,7 @@ export class FlowCoordinatorHost {
           )
             throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'recovery')
           this.assertChildrenComplete(run)
-          assertScopedExitReceipt(run)
+          this.assertExitReceipt(run)
           this.assets.resolveInputs(run.projectId, run.outputs)
           run.state = 'completed'
           run.code = undefined
@@ -3566,6 +4914,7 @@ export class FlowCoordinatorHost {
         projectId: run.projectId,
         nodeId,
         taskId: reply.task.taskId,
+        ...(child.publicationInputEdges ? {inputEdges: child.publicationInputEdges} : {}),
         semanticRevision: projectSemanticRevision(this.check(run)),
         traceId: run.traceId,
         spanId: run.spanId

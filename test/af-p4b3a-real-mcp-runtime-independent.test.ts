@@ -102,7 +102,7 @@ async function harness(
       open,
       isActive: (id) => active && id === Project,
       window: () => window.browserWindow,
-      adapters: opts.emptyRegistry ? [] : [adapter]
+      ...(opts.emptyRegistry ? {} : { adapters: [adapter] })
     })
     return { host, bridge: new FlowMcpRuntimeBridge(db, open, host) }
   }
@@ -172,6 +172,50 @@ function resume(f: Fixture, waitRevision: number, eventId: string) {
 }
 
 describe('P4b.3a independent real LangGraph runtime, real MCP SDK, inert local endpoint', () => {
+  // The dialog here is a synthetic test control, not production human approval.
+  it.each(['declined', 'stale-before-discovery'] as const)(
+    'F16 %s: records no discovery, effect, fallback, or published version',
+    async (mode) => {
+      const h = await harness()
+      native.approve.mockImplementationOnce(async () => {
+        if (mode === 'declined') return confirmResult(0)
+        h.revoke()
+        return confirmResult()
+      })
+      const outcome = await h.runtime.start()
+      expect(native.approve).toHaveBeenCalledTimes(1)
+      expect(outcome.outputRefs).toEqual([])
+      expect(h.local.requests).toEqual([])
+      expect(h.local.effects).toEqual([])
+      expect(h.generic).not.toHaveBeenCalled()
+      expect(effectRows(h)).toMatchObject([
+        { state: 'cancelled-unstarted', dispatch_token: null, approval_digest: null }
+      ])
+      expect(h.bridge.receipts(Project, h.scope.taskId)).toMatchObject([
+        { state: 'cancelled', code: 'FLOW_MCP_NOT_SENT', outputRefs: [] }
+      ])
+      expect(versionCount(h)).toBe(0)
+    }
+  )
+
+  it('F16 isolated grant cannot promote a separate default-registry runtime', async () => {
+    const allowed = await harness()
+    const absent = await harness({ emptyRegistry: true })
+    expect((await allowed.runtime.start()).state).toBe('completed')
+    expect(allowed.local.effects.map((call) => call.params?.arguments)).toEqual([{ label: Label }])
+    expect(versionCount(allowed)).toBe(1)
+    expect(await absent.runtime.start()).toMatchObject({
+      state: 'blocked',
+      code: 'FLOW_MCP_HOST_UNAVAILABLE',
+      outputRefs: []
+    })
+    expect(absent.local.requests).toEqual([])
+    expect(effectRows(absent)).toEqual([])
+    expect(absent.generic).not.toHaveBeenCalled()
+    expect(versionCount(absent)).toBe(0)
+    expect(native.approve).toHaveBeenCalledTimes(1)
+  })
+
   it('settles the one dedicated command with exact arguments and an immutable out-json proof; no public dispatch', async () => {
     const h = await harness()
     const read = vi.spyOn(FlowAssetStore.prototype, 'read')

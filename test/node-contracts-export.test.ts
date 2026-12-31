@@ -38,7 +38,11 @@ function toPorts(ports: { in: unknown[]; out: unknown[] }): {
         cardinality: 'one' | 'many'
         name?: string
         description?: string
+        exclusiveGroup?: string
         schema?: { id: string; version: number }
+      }
+      if (dir === 'out' && port.exclusiveGroup !== undefined) {
+        throw new Error('NODE_CONTRACT_OUTPUT_GROUP:' + port.id)
       }
       return {
         id: port.id,
@@ -49,6 +53,7 @@ function toPorts(ports: { in: unknown[]; out: unknown[] }): {
         ...(port.name ? { name: port.name } : {}),
         ...(port.description ? { description: port.description } : {}),
         // 端口 Schema 引用在节点契约里是 {id, version}；导出成 `id@version` 便于外部直接比对。
+        ...(port.exclusiveGroup ? { exclusiveGroup: port.exclusiveGroup } : {}),
         ...(port.schema ? { schema: `${port.schema.id}@${port.schema.version}` } : {})
       }
     })
@@ -144,4 +149,10 @@ describe('节点契约快照', () => {
       }
     }
   })
+})
+
+it('I09 generator accepts real input group and rejects an output-only fabricated group rather than exporting it',()=>{
+  const port={id:'test-port',type:'audio',required:false,cardinality:'one',exclusiveGroup:'group'}
+  expect(toPorts({in:[port],out:[]}).in[0]).toMatchObject({exclusiveGroup:'group'})
+  expect(()=>toPorts({in:[],out:[port]})).toThrow('NODE_CONTRACT_OUTPUT_GROUP:test-port')
 })

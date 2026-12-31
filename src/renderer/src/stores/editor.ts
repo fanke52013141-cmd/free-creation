@@ -4,10 +4,12 @@ import { create } from 'zustand'
 
 interface EditorState {
   editor: Editor | null
-  setEditor: (editor: Editor | null) => void
+  projectId: string | null
+  setEditor: (editor: Editor | null, projectId?: string) => void
 }
 
 export const useEditorStore = create<EditorState>((set) => ({
   editor: null,
-  setEditor: (editor) => set({ editor })
+  projectId: null,
+  setEditor: (editor, projectId) => set({ editor, projectId: editor ? projectId ?? null : null })
 }))

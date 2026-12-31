@@ -1,3 +1,5 @@
+import { commitProjectedRebinding, type RebindingProjection, type ProjectionOutcome } from '../composite/projected-rebinding'
+import { stableInputJson } from '@shared/engine/input-fingerprint'
 import { collectWitnesses } from '../../../shared/agent-access/verify'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
@@ -38,7 +40,7 @@ import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { applyBackdropAction } from './backdrop-actions'
-import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { repairTldrawSnapshot, loadInitialCanvasSnapshot } from './tldrawSnapshotRepair'
 import { migrateLegacyImageGenNodes } from './migrate-legacy-image-gen'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
@@ -79,6 +81,7 @@ import {
   tryConnectFromInput,
   createEdge
 } from './graph'
+import { latestBackgroundGenerationVersion, observeBackgroundGenerationSaves } from '../engine/background-image-runs'
 import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
 import { CanvasSaveSession } from './canvas-save-session'
 import { leaveCanvas } from './canvas-navigation'
@@ -93,7 +96,7 @@ import { useConfirmStore } from '../stores/confirm'
 import { projectBackdrops, toGraphView } from '@shared/agent-access/graph-ops'
 import { watchCanvasActivity, installNodeRemoval } from './canvas-lifecycle'
 import type { AiProcessConfig } from '../engine/executors/aiProcess'
-import { markUndoPoint } from './history'
+import { markUndoPoint, applyCanvasDocumentHistory } from './history'
 import { collapseSelection } from './stack-collapse'
 import {
   getNodeType,
@@ -1161,8 +1164,11 @@ export function CanvasEditor({
     if (!editor) return
     const reloadId = ++saveSession.current.reloadId
     const isCurrent = (): boolean =>
-      editorRef.current === editor && reloadId === saveSession.current.reloadId &&
-      useAppStore.getState().currentProject?.id === project.id
+      editorRef.current === editor && useEditorStore.getState().editor === editor &&
+      reloadId === saveSession.current.reloadId && useAppStore.getState().currentProject?.id === project.id
+    // openProject also transfers main-process watcher ownership. Checking
+    // only after the await lets an obsolete A callback steal B's watcher.
+    if (!isCurrent()) return
     try {
       const res = await window.api.openProject(project.id)
       if (!isCurrent()) return
@@ -1643,17 +1649,39 @@ export function CanvasEditor({
                 return
               }
               let autoLayoutResult: { mode: 'flow' | 'lanes' | 'grid'; moved: number } | undefined
-              editor.run(() => {
-                replanned.plan.apply(editor)
-                // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
-                if (request.autoLayout)
-                  autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
-                    undo: false,
-                    focus: false
-                  })
-              })
-              markUndoPoint(editor, 'agent-graph-patch')
-              await ensureCanvasSaved()
+              const applyPatch = (): void => {
+                editor.run(() => {
+                  replanned.plan.apply(editor)
+                  // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
+                  if (request.autoLayout)
+                    autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
+                      undo: false,
+                      focus: false
+                    })
+                })
+                markUndoPoint(editor, 'agent-graph-patch')
+              }
+              // Only the standalone version binding has this isolated owner.
+              // Never attempt node-scoped rollback for layout or mixed patches.
+              const op = request.ops?.length === 1 ? request.ops[0] : undefined
+              if (!request.autoLayout && op?.action === 'node.update' &&
+                  Object.keys(op).every(k => ['action','nodeId','config'].includes(k)) &&
+                  request.compositeResolutions?.['node:' + op.nodeId]) {
+                const resolution = request.compositeResolutions['node:' + op.nodeId]!
+                const run = useSaveCoordinator.getState().deps?.rebindComposite
+                if (!run || request.expectedGraphVersion === undefined) throw new Error('CANVAS_NOT_READY')
+                const outcome = await run(editor, op.nodeId as TLShapeId, resolution.manifest, resolution.contentHash,
+                  request.expectedGraphVersion, () => planGraphPatch(editor, request.ops, bindings,
+                    request.mediaResolutions, request.compositeResolutions).ok)
+                if (outcome.status === 'live-original-storage-failure') {
+                  replyFail(false, 'COMPOSITE_REBIND_ROLLBACK_CANDIDATE')
+                  return
+                }
+                if (outcome.status !== 'completed') throw new Error('COMPOSITE_REBIND_OUTCOME_UNKNOWN')
+              } else {
+                applyPatch()
+                await ensureCanvasSaved()
+              }
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
@@ -2176,7 +2204,7 @@ export function CanvasEditor({
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
                       { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal,
-                        onBackgroundImageCommitted: () => { backgroundSaved = true } }
+                        onBackgroundGenerationCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
                     else if (result.cancelled || task.signal.aborted) outcome = 'cancelled'
@@ -2342,8 +2370,7 @@ export function CanvasEditor({
               // 撤销/重做改变画布内容：先取消待执行保存，执行后立刻走保存屏障。
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              if (request.direction === 'undo') editor.undo()
-              else editor.redo()
+              applyCanvasDocumentHistory(editor, request.direction)
               await ensureCanvasSaved()
               replyHistory(true)
               return
@@ -2404,17 +2431,20 @@ export function CanvasEditor({
     // 检测恢复副本并弹出选择（见 openProject 后的 hasRecoveryCopy 流程）。
     const onBeforeUnload = (): void => {
       if (isCanvasRestoreCommitting(project.id) || restoreFailedRef.current || !editorRef.current || !saveSession.current.ready) return
-      if (!saveSession.current.pending && !saveSession.current.hasUncommittedDocument(editorRef.current)) return
+      const disposition = saveSession.current.closeDisposition(editorRef.current)
+      if (disposition === 'none') return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
       const input = collectSaveInput()
       if (!input) return
-      try {
-        const res = window.api.saveProjectSync(input)
-        if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
-            res.data.graphVersion > input.expectedGraphVersion) return
-      } catch {
-        // Preserve the unacknowledged view under a different filename.
+      if (disposition === 'normal') {
+        try {
+          const res = window.api.saveProjectSync(input)
+          if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
+              res.data.graphVersion > input.expectedGraphVersion) return
+        } catch {
+          // Preserve the unacknowledged view under a different filename.
+        }
       }
       try {
         const copy = window.api.saveRecoveryCopySync(input)
@@ -2436,8 +2466,97 @@ export function CanvasEditor({
   useEffect(() => {
     useSaveCoordinator.getState().bind({
       projectId: project.id,
+      ownsReadyEditor: (candidate) => editorRef.current === candidate && saveSession.current.ready && !restoreFailedRef.current,
       getGraphVersion: () => graphVersionRef.current,
       hasUncommittedDocument: () => saveSession.current.hasUncommittedDocument(editorRef.current),
+      hasCommittedDocument: () => saveSession.current.hasCommittedDocument(editorRef.current),
+      rebindComposite: async (editor, nodeId, next, hash, expectedVersion, recheckCompatibility): Promise<ProjectionOutcome> => {
+        const sourceSaver = useSaveCoordinator.getState()
+        let projection: RebindingProjection | undefined
+        let explicitSaveFailure = false
+        let projectionEpoch: number | undefined
+        let ownsProjection: () => boolean = () => false
+        let explicitOriginalAtFailure = false
+        let callFailure: unknown
+        try {
+          const value = await useSaveCoordinator.getState().commitProjection(editor, expectedVersion, async stillOwns => {
+            ownsProjection = stillOwns
+            let receipt: { graphVersion: number } | undefined
+            const outcome = await commitProjectedRebinding(editor, nodeId, next, hash, expectedVersion, {
+              ownsCanvas: expected => stillOwns() && graphVersionRef.current === expected && useAppStore.getState().currentProject?.id === project.id,
+              recheckCompatibility,
+              persist: async candidate => {
+                projection = candidate
+                // The pending baseline is the LIVE original, not the projected snapshot.
+                // Concurrent user changes remain visible and dirty while the disk write is in flight.
+                projectionEpoch = editor.store.history.lastChangedEpoch
+                saveSession.current.beginProjection(candidate.original)
+                try {
+                  const res = await window.api.saveProject({ id:project.id, tldrawSnapshot:candidate.snapshot,
+                    graph:candidate.graph, expectedGraphVersion:expectedVersion })
+                  if (!res.ok) {
+                    explicitSaveFailure = res.error.code === 'SAVE_FAILED'
+                    const diffs = projectionEpoch !== undefined ? editor.store.history.getDiffSince(projectionEpoch) : undefined
+                    explicitOriginalAtFailure = explicitSaveFailure && ownsProjection() && Array.isArray(diffs) &&
+                      diffs.every(diff => editor.store.filterChangesByScope(diff,'document') === null) &&
+                      graphVersionRef.current === expectedVersion
+                    throw Object.assign(new Error(res.error.message),{code:res.error.code})
+                  }
+                  if (!res.data || res.data.graphVersion !== expectedVersion + 1)
+                    throw new Error('投影保存回执无效')
+                  receipt = res.data
+                  return receipt
+                } catch (error) { callFailure = error; throw error }
+              }
+            })
+            if (!receipt || !projection || !stillOwns() || useAppStore.getState().currentProject?.id !== project.id) {
+              if (outcome.status === 'not-admitted')
+                throw Object.assign(new Error('投影保存前画布已变化'),{code:'REVISION_CONFLICT'})
+              throw callFailure ?? new Error('投影保存回执未核实')
+            }
+            graphVersionRef.current = receipt.graphVersion
+            // A real editor update may create structurally identical new record
+            // objects. Reuse their immutable identity only where equal to the
+            // actual persisted candidate. Independent dirty records still differ.
+            const live = editor.store.getStoreSnapshot('document').store
+            const persisted = Object.fromEntries(Object.entries(projection.snapshot.store).map(([id,data]) => {
+              const current = live[id as keyof typeof live]
+              return [id, current && stableInputJson(current) === stableInputJson(data) ? current : data]
+            }))
+            saveSession.current.baseline = { store: persisted }
+            saveSession.current.needsInitialization = false
+            // Normal follow-up saves from the slot must see the committed baseline.
+            saveSession.current.finishProjection(projection.original)
+            return { result: outcome, graphVersion: receipt.graphVersion }
+          })
+          // If independent edits arrived while the projection saved, the ordinary
+          // dirty follow-up must finish before we report a successful upgrade.
+          if (value.status === 'completed') {
+            await ensureCanvasSaved(project.id)
+            const current = editor.getShape<NodeCardShape>(nodeId)
+            if (editorRef.current !== editor || useAppStore.getState().currentProject?.id !== project.id ||
+                current?.props.config !== JSON.stringify({ capabilityId:next.capabilityId,version:next.version,contentHash:hash }))
+              return { status:'unknown', reason:'superseded' }
+          }
+          return value
+        } catch (error) {
+          const observedSaver = useSaveCoordinator.getState()
+          const sameOwner = observedSaver.deps === sourceSaver.deps && observedSaver.generation === sourceSaver.generation &&
+            !observedSaver.inFlight && editorRef.current === editor && !restoreFailedRef.current &&
+            useAppStore.getState().currentProject?.id === project.id && graphVersionRef.current === expectedVersion
+          const diffs = sameOwner && projectionEpoch !== undefined ? editor.store.history.getDiffSince(projectionEpoch) : undefined
+          const noConcurrentDocument = Array.isArray(diffs) && diffs.every(diff => editor.store.filterChangesByScope(diff,'document') === null)
+          const stillOriginal = projection && explicitOriginalAtFailure && noConcurrentDocument && sameOwner &&
+            stableInputJson(editor.store.getStoreSnapshot('document').store) === stableInputJson(projection.original.store)
+          if (explicitSaveFailure && stillOriginal) return { status:'live-original-storage-failure' }
+          if (!projection && (error as { code?:string }).code === 'REVISION_CONFLICT') return { status:'not-admitted', reason:'stale' }
+          return { status:'unknown', reason:'reply-lost' }
+        } finally {
+          // Only the same owner may clear its pending reservation, never the
+          // newer project/ordinary save's pending baseline.
+          if (projection) saveSession.current.finishProjection(projection.original)
+        }
+      },
       save: async () => {
         const input = collectSaveInput()
         const editor = editorRef.current
@@ -2538,15 +2657,25 @@ export function CanvasEditor({
   // externalChange 事件。有未保存的本地修改时先 flushSave（冲突走 REVISION_CONFLICT
   // 重载），否则直接重载最新数据。
   useEffect(() => {
-    const unsubscribe = window.api.onExternalProjectChange((payload) => {
-      if (payload.projectId !== project.id || isCanvasRestoreCommitting(project.id) || restoreQuarantinedRef.current === project.id) return
+    const loading = new Set<number>()
+    const reloadVersion = (version: number): void => {
+      if (loading.has(version) || isCanvasRestoreCommitting(project.id) || restoreQuarantinedRef.current === project.id) return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
-      void reloadFromDisk()
+      loading.add(version)
+      void reloadFromDisk().finally(() => loading.delete(version))
+    }
+    const unsubscribe = window.api.onExternalProjectChange((payload) => {
+      if (payload.projectId === project.id) reloadVersion(payload.graphVersion)
     })
-    return unsubscribe
+    const observe = (version: number): void => {
+      if (editorInstance && version > graphVersionRef.current) reloadVersion(version)
+    }
+    const stop = observeBackgroundGenerationSaves(project.id, observe)
+    observe(latestBackgroundGenerationVersion(project.id))
+    return () => { unsubscribe(); stop() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id])
+  }, [project.id, editorInstance])
 
   // 双击必须等第二次点击完成，避免单击后拖动被提前当成双击。
   // tldraw 的指针捕获会重定向事件目标，用实际坐标恢复节点内命中区域。
@@ -2771,8 +2900,7 @@ export function CanvasEditor({
         e.preventDefault()
         e.stopPropagation()
         if (editor.getIsReadonly()) return
-        if (key === 'y' || e.shiftKey) editor.redo()
-        else editor.undo()
+        applyCanvasDocumentHistory(editor, key === 'y' || e.shiftKey ? 'redo' : 'undo')
         return
       }
       if (!inCanvas && !pasteImageShortcut) return
@@ -3394,7 +3522,7 @@ export function CanvasEditor({
     const disposers: Array<() => void> = []
     editorRef.current = editor
     setEditorInstance(editor)
-    useEditorStore.getState().setEditor(editor)
+    useEditorStore.getState().setEditor(editor, project.id)
     // 不能恢复上一次 tldraw 会话遗留的画笔/文本工具；工作流画布始终从选择工具开始。
     editor.setCurrentTool('select')
     // LibTV 式深色画布（tldraw 默认浅色，与整体 UI 不符）
@@ -3403,8 +3531,7 @@ export function CanvasEditor({
       try {
         // 保留 running 状态：视频任务可能仍在主进程轮询；加载完成后由
         // recoverRunningNodes 按持久化 taskId 接回，无任务号的才标记中断。
-        const repairedSnapshot = repairTldrawSnapshot(initialSnapshot)
-        editor.store.loadStoreSnapshot(editor.store.migrateSnapshot(repairedSnapshot as never))
+        loadInitialCanvasSnapshot(editor, initialSnapshot)
       } catch {
         reportCanvasFailure(project.id, 'mount-restore')
         restoreFailedRef.current = true

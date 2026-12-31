@@ -13,6 +13,7 @@ import { CoordinationStore } from './coordination-store'
 import { compileHostedGraphStage } from './host-scoped-flow-stage'
 import { reviewBinding } from './review-store'
 import { agentThread } from './task-store'
+import { assertSelectiveReviewLease } from './selective-review-lease'
 
 /** The graph authorizes review; editable reviewer props cannot widen the compiled grant. */
 export function assertScopedReviewBindings(file: ProjectFile, graph: FlowGraph): void {
@@ -105,6 +106,7 @@ export function scopedReviewGrant(
       canonicalFlowJson(run.config)
   )
     throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'review-scope')
+  assertSelectiveReviewLease(db,run,input.nodeId,input.requestId)
   const stage = graph.nodes.find((node) => node.nodeId === input.nodeId)
   const cycle = run.reviews?.find((item) => item.nodeId === input.nodeId)
   if (

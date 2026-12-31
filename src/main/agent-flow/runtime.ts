@@ -57,7 +57,8 @@ export interface AgentModelContext {
 export interface AgentModelPort {
   review?(
     input: import('../../shared/agent-flow/review').ReviewContext,
-    signal: AbortSignal
+    signal: AbortSignal,
+    beforeDispatch?: () => void
   ): Promise<import('../../shared/agent-flow/review').ReviewModelVerdict>
   build?(
     input: import('../../shared/agent-flow/builder').BuildContext,
@@ -112,6 +113,7 @@ export function createAgentRuntime(options: {
   telemetry: AgentTelemetry
   diagnostics?: { traceId: string; spanId: string }
 }): AgentRuntime {
+  if(options.snapshot.revisionOf) throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision-runtime')
   const { store, model, tools, assertRevision } = options
   const thread = agentThread(options.snapshot)
   const telemetry: AgentTelemetry = (...args) => {

@@ -27,12 +27,12 @@ afterEach(() => {
   directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 })
 
-function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondTextPort?: boolean; adoption?: boolean; separateSource?: boolean; retainedOverBudget?: boolean; duplicateShortTextMarkdown?: boolean; delegatedReceipts?: boolean } = {}) {
+function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondTextPort?: boolean; adoption?: boolean; separateSource?: boolean; retainedOverBudget?: boolean; duplicateShortTextMarkdown?: boolean; delegatedReceipts?: boolean; compactReview?:boolean } = {}) {
   const db = new Database(options.dbPath ?? ':memory:')
   dbs.push(db)
   migrateDatabase(db)
   db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run('p', 'isolated')
-  const text = options.duplicateShortTextMarkdown ? 'short' : 'x'.repeat(1200)
+  const text = options.duplicateShortTextMarkdown || options.compactReview ? 'short' : 'x'.repeat(1200)
   const json = { payload: 'y'.repeat(options.retainedOverBudget ? 1300 : 400) }
   const putAsset = (portId: string, value: unknown, ordinal: number, nodeId = 'source') => {
     const body = JSON.stringify(value)
@@ -240,6 +240,7 @@ function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondT
     outputs: []
   }
   db.prepare('INSERT INTO flow_coordination_runs VALUES (?,?,?,?)').run('p', 'main', 'run', JSON.stringify(run))
+  for(const id of run.scopeIds)db.prepare('INSERT INTO flow_coordination_scope VALUES (?,?,?)').run('p',id,run.taskId)
   const commands: NodeExecuteCommand[] = []
   const specialists = {
     // The fixture models already accepted autonomous experts only; collaborator
@@ -510,19 +511,25 @@ describe('BL-40 effective context inputs', () => {
     await expect(internals.graphStep(f.run, { ...f.input, humanConfirmed: false }, new AbortController().signal))
       .rejects.toMatchObject({ code: 'HUMAN_CONFIRMATION_REQUIRED' })
     expect(f.run.children.some((child) => child.nodeId === 'sink')).toBe(false)
-    const step = () => internals.graphStep(f.run, f.input, new AbortController().signal)
-    await step()
-    await step()
-    expect(capability.humanDecided).toBe(true)
-    expect(capability.adoptionPending).toBeUndefined()
-    expect(f.run.state).toBe('completed')
-    expect(f.run.stageDeliveries?.find((record) => record.nodeId === 'cap')).toMatchObject({
+    const parent=coordination.latest('p','main')!
+    parent.stateConfig.transitions.push({from:parent.phase,event:'human.continue',to:'working'})
+    coordination.save(parent,false)
+    const query={projectId:'p',nodeId:'main',expectedTaskId:parent.taskId,expectedWaitRevision:parent.waitRevision}
+    const preview=f.host.previewAdoption(query)
+    const continuation={...f.input,...query,contextMaterial:undefined,eventId:'fixture-adoption',adoptionDigest:preview.digest}
+    await f.host.run(continuation)
+    const delivered=coordination.latest('p','main')!
+    const accepted=delivered.children.find(c=>c.nodeId==='cap')!
+    expect(accepted.humanDecided).toBe(true)
+    expect(accepted.adoptionPending).toBeUndefined()
+    expect(delivered.state).toBe('completed')
+    expect(delivered.stageDeliveries?.find((record) => record.nodeId === 'cap')).toMatchObject({
       humanDecided: true,
       stale: false
     })
     const facts = (f.host as unknown as {
       graphFacts: (run: CoordinationRun) => StageEntryFacts
-    }).graphFacts(f.run)
+    }).graphFacts(delivered)
     expect(facts.deliveries.find((delivery) => delivery.stageKey === 'cap')?.humanDecided).toBe(true)
     const persisted = new CoordinationStore(f.db).latest('p', 'main')!
     expect(persisted.children.find((child) => child.nodeId === 'cap')?.humanDecided).toBe(true)
@@ -651,4 +658,112 @@ describe('human context budget admission through the public coordinator', () => 
     expect((await f.host.run({ ...f.resume, contextMaterial: '湿地与麋鹿。' })).task.code).toBe('HUMAN_ADOPTION_REQUIRED')
     expect(f.commands).toHaveLength(1)
   })
+})
+
+describe('V2 H06 precise adoption preflight', () => {
+  it('generic trusted continue must not consume the wait or deliver downstream', async () => {
+    const f=fixture({adoption:true})
+    f.run.stateConfig.transitions.push({from:'waiting',event:'human.continue',to:'working'})
+    await f.dispatch()
+    const store=new CoordinationStore(f.db)
+    const before=store.latest('p','main')!
+    const counts=()=>f.db.prepare('SELECT count(*) n FROM flow_coordination_events').get()
+    const beforeCount=counts()
+    await expect(f.host.run({...f.input,contextMaterial:undefined,expectedWaitRevision:before.waitRevision,eventId:'plain-confirm'}))
+      .rejects.toMatchObject({code:'HUMAN_CONFIRMATION_REQUIRED'})
+    expect(store.latest('p','main')).toEqual(before);expect(counts()).toEqual(beforeCount);expect(f.commands).toHaveLength(1)
+  })
+})
+
+describe('V2 exact adoption and historical receipt, synthetic decisions only',()=>{
+  const setup=async(compact=false)=>{
+    const f=fixture({adoption:true,...(compact?{compactReview:true}:{})})
+    if(compact)f.input.contextMaterial=''
+    f.run.stateConfig.transitions.push({from:'waiting',event:'human.continue',to:'working'})
+    await f.dispatch()
+    const store=new CoordinationStore(f.db),run=store.latest('p','main')!,child=run.children.find(c=>c.adoptionPending)!
+    const json=run.children[0].outputs.find(r=>r.sourcePortId==='out-json')!
+    child.outputs=[f.textRef,json];store.save(run,false)
+    const query={projectId:'p',nodeId:'main',expectedTaskId:run.taskId,expectedWaitRevision:run.waitRevision}
+    const p=f.host.previewAdoption(query)
+    expect(p.binding.candidates.map(c=>c.ref)).toEqual([f.textRef,json])
+    const input={...f.input,...query,contextMaterial:undefined}
+    const counts=()=>({
+      events:f.db.prepare('SELECT count(*) n FROM flow_coordination_events').get(),
+      assets:f.db.prepare('SELECT count(*) n FROM flow_asset_versions').get(),
+      commands:f.commands.length,decision:store.latest('p','main')!.children.filter(c=>c.adoptionDecision).length
+    })
+    return {f,store,run,child,p,input,counts}
+  }
+  it.each(['reordered','asset changed','missing asset','round','child identity','multiple','no candidates','removed','paused','owner changed','child owner changed','duplicate child','wait revision','rework round'] as const)(
+    '%s: stale review writes zero events, decisions, assets and commands',async change=>{
+      const {f,store,run,child,p,input,counts}=await setup()
+      if(change==='reordered')child.outputs.reverse()
+      if(change==='asset changed'){
+        const body=JSON.stringify({kind:'text',text:'changed fixture'})
+        f.db.prepare('UPDATE flow_asset_versions SET value_json=?,digest=? WHERE version_id=?')
+          .run(body,createHash('sha256').update(body).digest('hex'),child.outputs[0].versionId)
+      }
+      if(change==='missing asset')f.db.prepare('DELETE FROM flow_asset_versions WHERE version_id=?').run(child.outputs[0].versionId)
+      if(change==='round')child.round=2
+      if(change==='child identity')child.taskId='other-child'
+      if(change==='multiple')run.children.push({...child,taskId:'other-child'})
+      if(change==='no candidates')child.outputs=[]
+      if(change==='removed')delete child.adoptionPending
+      if(change==='paused')run.paused=true
+      if(change==='duplicate child')run.children.push({...child,adoptionPending:false})
+      if(change==='wait revision')run.waitRevision++
+      if(change==='rework round')run.reworkRound=2
+      store.save(run,false)
+      if(change==='owner changed'||change==='child owner changed')f.db.prepare('DELETE FROM flow_coordination_scope WHERE project_id=? AND node_id=?').run('p',change==='owner changed'?'main':child.nodeId)
+      const before=counts(),state=store.latest('p','main')
+      await expect(f.host.run({...input,adoptionDigest:p.digest})).rejects.toThrow()
+      expect(counts()).toEqual(before);expect(store.latest('p','main')).toEqual(state)
+    })
+  it.each(['no desktop','foreign project'] as const)('H02 real host %s preserves both references and writes zero events, decisions, assets or commands',async reason=>{
+    const {f,store,run,input,counts}=await setup(true)
+    const {publishFlowAgentAccessPort,resetFlowAgentAccessPortForTest}=await import('../src/main/agent-access/flow-bridge')
+    const {runFlowAgentRunOperation}=await import('../src/main/agent-access/flow-agent-run-ops')
+    const before=counts(),dispatch=vi.fn(f.host.run.bind(f.host)),preview=vi.fn(f.host.previewAdoption.bind(f.host))
+    publishFlowAgentAccessPort({run:dispatch,previewAdoption:preview,continuationReceipt:f.host.continuationReceipt.bind(f.host),
+      inspect:f.host.inspect.bind(f.host),assertAgentScopeToolCalling:async()=>{}} as never)
+    try{
+      await expect(runFlowAgentRunOperation('flowAgent.run',{projectId:'p',nodeId:'main',action:'continue',
+        eventId:'fixture-no-consent',expectedTaskId:'run',expectedWaitRevision:input.expectedWaitRevision},{
+        activeProjectId:()=>reason==='foreign project'?'other':'p',clientId:'cli',receiptActorScope:'c'.repeat(64),
+        diagnostics:{requestId:'test',traceId:'trace',spanId:'span'},desktop:null
+      })).rejects.toMatchObject({code:reason==='foreign project'?'ACTIVE_PROJECT_REQUIRED':'DESKTOP_UNAVAILABLE'})
+      expect(preview).toHaveBeenCalledTimes(reason==='foreign project'?0:1)
+      expect(dispatch).not.toHaveBeenCalled();expect(counts()).toEqual(before);expect(store.latest('p','main')).toEqual(run)
+    }finally{resetFlowAgentAccessPortForTest()}
+  })
+  it('H08 admitted without sealed result returns unknown and never dispatches again',async()=>{
+    const {f,p,input,counts}=await setup()
+    const internals=f.host as unknown as {dispatchRoutedAgent:(run:CoordinationRun,input:FlowAgentRun,next:FlowNode)=>Promise<boolean>}
+    vi.spyOn(internals,'dispatchRoutedAgent').mockImplementation(async(run,_input,next)=>{
+      run.children.push({nodeId:next.nodeId,taskId:'sink-task',goal:next.goal,completion:next.completion,
+        inputs:[],state:'completed',outputs:[f.textRef]});return true
+    })
+    const event={...input,adoptionDigest:p.digest,eventId:'interrupted-fixture'}
+    const seal=vi.spyOn(CoordinationStore.prototype,'sealContinuation').mockImplementationOnce(()=>{throw Error('fixture interruption')})
+    await expect(f.host.run(event)).rejects.toMatchObject({code:'FLOW_CONTINUATION_RESULT_UNKNOWN'})
+    expect(seal).toHaveBeenCalledTimes(1);seal.mockRestore()
+    const before=counts()
+    expect(()=>f.host.continuationReceipt(event)).toThrowError(expect.objectContaining({code:'FLOW_CONTINUATION_RESULT_UNKNOWN'}))
+    await expect(f.host.run({...event,requestId:'new-request'})).rejects.toMatchObject({code:'FLOW_CONTINUATION_RESULT_UNKNOWN'})
+    expect(counts()).toEqual(before)
+  })
+})
+
+it('H08 legacy event lacking intent and frozen result cannot imply accepted adoption',async()=>{
+  const f=fixture({adoption:true})
+  await f.dispatch()
+  const store=new CoordinationStore(f.db),waiting=store.latest('p','main')!
+  f.db.prepare('INSERT INTO flow_coordination_events VALUES (?,?,?,?,?,?)').run(
+    'p','run','legacy',waiting.revision+1,JSON.stringify({event:'human.continue',waitRevision:waiting.waitRevision}),waiting.phase)
+  const counts=()=>f.db.prepare('SELECT count(*) n FROM flow_coordination_events').get()
+  const before=counts()
+  expect(()=>f.host.continuationReceipt({...f.input,contextMaterial:undefined,expectedWaitRevision:waiting.waitRevision,eventId:'legacy'}))
+    .toThrowError(expect.objectContaining({code:'RESUME_CONFLICT'}))
+  expect(counts()).toEqual(before);expect(store.latest('p','main')).toEqual(waiting)
 })

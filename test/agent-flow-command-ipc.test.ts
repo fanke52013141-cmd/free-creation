@@ -34,6 +34,9 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => state.db }))
 vi.mock('../src/main/store/projects.repo', () => ({
+  // The stage-workspace handlers share registration with command IPC. These
+  // command-only tests must not touch the formal publication reader.
+  readStageRevisionProject: () => { throw Error('unexpected formal revision read in command fixture') },
   openProject: (id: string) => (state.file?.meta.id === id ? state.file : null),
   // The publication wait stat-gates on this path; a missing file falls back to
   // openProject on every tick, matching the pre-gate behavior in tests.
@@ -568,3 +571,115 @@ it('accepts desktop dispatch controls only from the business main frame and only
   await expect(handler(f.event, dispatch)).resolves.toMatchObject({ ok: true, data: { paused: false } })
   expect(control).toHaveBeenCalledExactlyOnceWith(dispatch)
 })
+
+it('H06 narrow preview rejects external actor and client approval fields; trusted query only',async()=>{
+  const f=fixture()
+  const host=registerFlowAgentsIpc(()=>f.window as never,f.desktop)
+  const query={projectId:'p',nodeId:'shape:agent',expectedTaskId:'fixture-wait',expectedWaitRevision:1}
+  const preview=vi.spyOn(host,'previewAdoption').mockReturnValue({
+    binding:{projectId:'p',coordinatorNodeId:query.nodeId,parentTaskId:query.expectedTaskId,waitRevision:1,
+      childNodeId:'child',childTaskId:'child-task',round:1,reworkRound:0,scopeRevision:'fixture',candidates:[],downstream:[]},
+    values:[],digest:'a'.repeat(64)})
+  const handler=state.handlers.get(IPC.flowAgents.adoptionPreview)!
+  await expect(handler({sender:f.contents,senderFrame:{}},query)).resolves.toMatchObject({ok:false,error:{code:'FLOW_SENDER_REJECTED'}})
+  for(const raw of [{...query,humanConfirmed:'gui'},{...query,receiptActorScope:'a'.repeat(64)},{...query,adoptionDigest:'b'.repeat(64)}])
+    await expect(handler(f.event,raw)).resolves.toMatchObject({ok:false,error:{code:'AGENT_INPUT_INVALID'}})
+  expect(preview).not.toHaveBeenCalled()
+  await expect(handler(f.event,query)).resolves.toMatchObject({ok:true})
+  expect(preview).toHaveBeenCalledExactlyOnceWith(query)
+})
+
+it('a queued manual check survives detach only once for the exact project/node/run, and never dispatches', () => {
+  const f = fixture()
+  const key = { projectId: 'p', nodeId: 'shape:target' }
+  const runId = '00112233-4455-4677-8899-aabbccddeeff'
+  const check = (phase: string, override = {}) => f.call(IPC.flowCommands.availability, { ...key, queuedRun: { runId, phase }, ...override })
+  expect(check('reserve').ok).toBe(true)
+  f.call(IPC.flowCommands.detach, { projectId: 'p' })
+  expect(check('reserve', { nodeId: 'other' }).ok).toBe(false)
+  expect(check('admit', { projectId: 'other' }).ok).toBe(false)
+  expect(check('admit', { nodeId: 'other' }).ok).toBe(false)
+  expect(f.call(IPC.flowCommands.availability, key).ok).toBe(false)
+  expect(check('admit').ok).toBe(true)
+  expect(check('admit').ok).toBe(false)
+  expect(f.contents.send).not.toHaveBeenCalled()
+})
+
+it('a newly occupied node cannot use an old queue check after navigation', () => {
+  const f = fixture()
+  const key = { projectId: 'p', nodeId: 'shape:target' }
+  const runId = '00112233-4455-4677-8899-aabbccddeeff'
+  const check = (phase: string) => f.call(IPC.flowCommands.availability, { ...key, queuedRun: { runId, phase } })
+  expect(check('reserve').ok).toBe(true)
+  expect(f.call(IPC.flowCommands.prepare, f.command).ok).toBe(true)
+  f.call(IPC.flowCommands.detach, { projectId: 'p' })
+  expect(check('admit').error?.code).toBe('FLOW_NODE_OCCUPIED')
+  expect(check('admit').error?.code).toBe('FLOW_LEASE_REJECTED')
+  expect(f.contents.send).not.toHaveBeenCalled()
+})
+
+it.each(['release', 'did-navigate', 'render-process-gone', 'destroyed'])('cleans a queued manual receipt on %s', (why) => {
+  const f = fixture()
+  const runId = '00112233-4455-4677-8899-aabbccddeeff'
+  const check = (phase: string) => f.call(IPC.flowCommands.availability, { projectId: 'p', nodeId: 'shape:target', queuedRun: { runId, phase } })
+  expect(check('reserve').ok).toBe(true)
+  f.call(IPC.flowCommands.detach, { projectId: 'p' })
+  if (why === 'release') expect(check('release').ok).toBe(true)
+  else f.contents.on.mock.calls.find(([event]) => event === why)![1]()
+  expect(check('admit').error?.code).toBe('FLOW_LEASE_REJECTED')
+  expect(f.contents.send).not.toHaveBeenCalled()
+  expect(f.events.filter(event => event.event === 'command.operation.started')).toHaveLength(
+    f.events.filter(event => event.event === 'command.operation.completed' || event.event === 'command.operation.failed').length)
+})
+
+it.each(['detach and reopen', 'replace active project and reopen', 'without leaving'])(
+  'denies an admitted reservation for a deleted persisted target %s',
+  (transition) => {
+    const f = fixture()
+    const key = { projectId: 'p', nodeId: 'shape:target' }
+    const runId = '00112233-4455-4677-8899-aabbccddeeff'
+    const check = (phase: string) =>
+      f.call(IPC.flowCommands.availability, { ...key, queuedRun: { runId, phase } })
+    expect(check('reserve').ok).toBe(true)
+    if (transition === 'detach and reopen') {
+      expect(f.call(IPC.flowCommands.detach, { projectId: 'p' }).ok).toBe(true)
+    } else if (transition === 'replace active project and reopen') {
+      state.file = { ...f.file, meta: { ...f.file.meta, id: 'other' }, nodes: [] }
+      expect(f.call(IPC.flowCommands.attach, { projectId: 'other' }).ok).toBe(true)
+      state.file = f.file
+    }
+    f.file.nodes = f.file.nodes.filter((node) => node.id !== key.nodeId)
+    if (transition !== 'without leaving')
+      expect(f.call(IPC.flowCommands.attach, { projectId: 'p' }).ok).toBe(true)
+    expect(check('admit').error?.code).toBe('FLOW_NODE_MISSING')
+    expect(check('admit').error?.code).toBe('FLOW_LEASE_REJECTED')
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_commands').get()).toEqual({ n: 0 })
+    expect(f.contents.send).not.toHaveBeenCalled()
+  }
+)
+
+it.each([
+  ['same mount, still unsaved', false, false, true],
+  ['reopened without saving', true, false, false],
+  ['reopened after normal save', true, true, true]
+] as const)(
+  'preserves the ordinary new-node path: %s',
+  (_description, leave, save, allowed) => {
+    const f = fixture()
+    const key = { projectId: 'p', nodeId: 'shape:new' }
+    const runId = '00112233-4455-4677-8899-aabbccddeeff'
+    const check = (phase: string) =>
+      f.call(IPC.flowCommands.availability, { ...key, queuedRun: { runId, phase } })
+    expect(check('reserve').ok).toBe(true)
+    if (save) f.file.nodes.push({ ...f.file.nodes[1], id: key.nodeId })
+    if (leave) {
+      expect(f.call(IPC.flowCommands.detach, { projectId: 'p' }).ok).toBe(true)
+      expect(f.call(IPC.flowCommands.attach, { projectId: 'p' }).ok).toBe(true)
+    }
+    if (allowed) expect(check('admit').ok).toBe(true)
+    else expect(check('admit').error?.code).toBe('FLOW_NODE_MISSING')
+    expect(check('admit').error?.code).toBe('FLOW_LEASE_REJECTED')
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_commands').get()).toEqual({ n: 0 })
+    expect(f.contents.send).not.toHaveBeenCalled()
+  }
+)

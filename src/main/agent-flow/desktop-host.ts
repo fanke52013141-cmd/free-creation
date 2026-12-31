@@ -188,13 +188,28 @@ export class FlowAgentDesktopHost {
     return undefined
   }
 
+  private activeSelectiveRefresh(snapshot:AgentTaskSnapshot):boolean {
+    return !!snapshot.coordinatorTaskId&&!!new CoordinationStore(this.db).byTask(snapshot.projectId,snapshot.coordinatorTaskId)?.stageRefresh
+  }
+  private assertSelectiveRefreshEffect(snapshot:AgentTaskSnapshot,command?:NodeExecuteCommand,required=false):void {
+    if(!this.activeSelectiveRefresh(snapshot)){
+      if(required)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      return
+    }
+    if(!this.coordinator?.assertSelectiveRefreshEffect)
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    this.coordinator.assertSelectiveRefreshEffect(snapshot,command)
+  }
+
   private piSkillDispatchCheck(snapshot: AgentTaskSnapshot, signal: AbortSignal): (() => void) | undefined {
-    if (!snapshot.piSkillTaskPin) return undefined
+    const refreshRequired=this.activeSelectiveRefresh(snapshot)
+    if (!snapshot.piSkillTaskPin && !refreshRequired) return undefined
     return () => {
       if (signal.aborted) throw new AgentRuntimeError('AGENT_CANCELLED', 'professional-pi-skill')
       // SDK request assembly can await. Recheck the exact live grant, installed
       // metadata and owner after that gap, not just during runtime admission.
       this.assertPiSkillSnapshot(snapshot, false)
+      this.assertSelectiveRefreshEffect(snapshot,undefined,refreshRequired)
     }
   }
 
@@ -223,7 +238,7 @@ export class FlowAgentDesktopHost {
   private latest(input: Identity): AgentTaskRecord | null {
     const row = this.db
       .prepare(
-        'SELECT thread FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? ORDER BY rowid DESC LIMIT 1'
+        "SELECT thread FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND NOT(state='cancelled' AND json_extract(snapshot_json,'$.revisionOf') IS NOT NULL) ORDER BY rowid DESC LIMIT 1"
       )
       .get(input.projectId, input.nodeId) as { thread: string } | undefined
     return row ? this.store.read(row.thread) : null
@@ -239,8 +254,11 @@ export class FlowAgentDesktopHost {
   }
 
   private currentRecord(input: Identity, parent = this.controllingRun(input)): AgentTaskRecord | null {
-    const record = this.latest(input)
+    const oldId=parent?.stageRevision?.oldTaskId
+    const historical=oldId?parent?.children.find(c=>c.nodeId===input.nodeId&&c.taskId===oldId):undefined
+    const record=historical?this.store.read(agentThread({projectId:input.projectId,agentNodeId:input.nodeId,taskId:historical.taskId})):this.latest(input)
     if (!record) return null
+    if(historical)return record
     if (parent) return isCurrentAssignment(parent, record.snapshot) ? record : null
     // An already-finished run may have skipped this branch and released its scope. Do not
     // resurrect a previous run's discussion just because there is no newer specialist thread.
@@ -413,6 +431,8 @@ export class FlowAgentDesktopHost {
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.stop(input)
     this.saved(input)
+    const pendingRevision=this.latest(input)
+    if(pendingRevision?.snapshot.revisionOf&&!['completed','cancelled'].includes(pendingRevision.state))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     const controller = this.controllers.get(this.key(input))
     if (
       input.expectedRequestId !== undefined &&
@@ -565,7 +585,7 @@ export class FlowAgentDesktopHost {
         if (!pinned || canonicalFlowJson(pinned) !== canonicalFlowJson(value))
           throw new AgentRuntimeError('AGENT_INPUT_NOT_FIXED', 'admission')
       } else {
-        ref = this.assets.submit({
+        ref = this.assets.submitForFlow({
           projectId: raw.projectId,
           nodeId: from.nodeId,
           portId: from.portId,
@@ -1329,7 +1349,7 @@ export class FlowAgentDesktopHost {
       hasLegacyPublication: () => !!parent &&
         coordinator.hasEvent(parent, `${snapshot.taskId}:completed`, 'agent.completed'),
       humanAccepted: (refs) => this.store.humanAccepted(thread, refs),
-      outputsAvailable: () => outputMaterialized
+      outputsAvailable: () => outputMaterialized && this.assets.currentProjectionAvailable(input.projectId,input.nodeId)
     })
     return {
       task,
@@ -1433,6 +1453,17 @@ export class FlowAgentDesktopHost {
       return null
     }
   }
+  /** Main-only native-confirmed transaction; preserve exact original gate validation. */
+  submitStageRevisionEdit(input:FlowAgentCollaboration):FlowAgentReply['refs'] {
+    if(!this.db.inTransaction||input.action!=='submit'||input.decision!=='edit')throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const record=this.latest(input)
+    if(!record?.humanGate||record.snapshot.taskId!==input.taskId)throw new AgentRuntimeError('RESUME_CONFLICT','human-gate')
+    const thread=agentThread(record.snapshot)
+    this.submitAtHumanGate(thread,input,{kind:'user',roleId:record.humanGate.roleId})
+    const event=new FlowCollaborationStore(this.db).read(thread).find(e=>e.eventId===input.eventId)
+    if(!event?.humanDecision||event.humanDecision.action!=='edit')throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED','stage-revision')
+    return event.humanDecision.outputRefs
+  }
   private submitAtHumanGate(
     thread: string,
     input: FlowAgentCollaboration,
@@ -1499,6 +1530,21 @@ export class FlowAgentDesktopHost {
       : FlowAgentCollaborationSchema.parse(raw)
     const origin = envelope.success ? envelope.data.origin : null
     this.saved(input)
+    const controlling=this.controllingRun(input),refresh=controlling?.stageRefresh,wait=refresh?.humanWait
+    if(refresh){
+      // Fail opaque before looking at a gate ID, editable action, or proposed version.
+      // Only the desktop user addressing this exact active wait receives an actionable reason.
+      if(origin||refresh.state!=='awaiting_human'||controlling?.state!=='waiting'||!wait?.gateId||
+        wait.nodeId!==input.nodeId||wait.taskId!==input.taskId||wait.waitRevision!==input.waitRevision||
+        input.action!=='submit'||input.text.trim())
+        throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+      if(input.gateId!==wait.gateId)throw new AgentRuntimeError('RESUME_CONFLICT','selective-refresh')
+      if(input.decision!=='approve')throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED','selective-refresh')
+      if(input.selectedOutputs?.length&&canonicalFlowJson(input.selectedOutputs)!==canonicalFlowJson(wait.proposalRefs))
+        throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED','selective-refresh')
+    }
+    const pending=this.latest(input)
+    if(pending?.snapshot.revisionOf&&!['completed','cancelled'].includes(pending.state))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     // A saved note is inert and can coexist with an active task. It never changes
     // the model's fixed goal/inputs or supplies consent to an interrupt.
     if (input.action === 'note') {
@@ -1884,14 +1930,34 @@ export class FlowAgentDesktopHost {
     }
   }
 
+  previewAdoption(input:import('../../shared/agent-flow/coordination').AdoptionQuery):import('../../shared/agent-flow/coordination').AdoptionPreview {
+    if(!this.coordinator?.previewAdoption || agentRoleOf(this.saved(input).shape.props.config)!=='coordinator')
+      throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+    return this.coordinator.previewAdoption(input)
+  }
+  continuationReceipt(input:FlowAgentRun):FlowAgentReply|null {
+    if(agentRoleOf(this.saved(input).shape.props.config)!=='coordinator')return null
+    return this.coordinator?.continuationReceipt?.(input)??null
+  }
   async run(raw: unknown, assigned?: AgentTaskSnapshot): Promise<FlowAgentReply> {
     const input = FlowAgentRunSchema.parse(raw)
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.run(raw)
     if (input.dispatchResume) throw new AgentRuntimeError('FLOW_DISPATCH_REQUIRES_RECHECK', 'dispatch-control')
-    if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
+    if (input.action === 'reconcile' || input.action === 'restore') {
+      if(this.controllingRun(input)?.stageRefresh)
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      return this.recover(input)
+    }
     const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
     const prior = this.latest(input)
+    if(this.controllingRun(input)?.stageRefresh){
+      if(assigned)this.assertSelectiveRefreshEffect(assigned)
+      else if(prior?.state==='completed'&&input.action==='start'&&prior.snapshot.taskId===input.requestId)
+        this.assertSelectiveRefreshEffect(prior.snapshot)
+      else throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    }
+    if(prior?.snapshot.revisionOf && !['completed','cancelled'].includes(prior.state)) throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     if (
       owner &&
       !assigned &&
@@ -2005,15 +2071,10 @@ export class FlowAgentDesktopHost {
           : undefined
       const gate = old?.state === 'waiting' && old.waitKind === 'human' ? old.humanGate : undefined
       const explicitDecision = human?.humanDecision
-      let gateDecision: HumanGateDecision | undefined = explicitDecision
+      const gateDecision: HumanGateDecision | undefined = explicitDecision
       if (input.action === 'continue' && old?.waitKind === 'human') {
         if (gate) {
           this.gateParent(old)
-          if (!gateDecision && gate.legacyContinue && input.humanConfirmed && gate.proposalRefs.length) {
-            gateDecision = {
-              gateId: gate.gateId, action: 'approve', outputRefs: gate.proposalRefs, legacyContinue: true
-            }
-          }
           if (!gateDecision) throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')
         } else if (!human && !input.humanConfirmed) {
           throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')
@@ -2024,6 +2085,8 @@ export class FlowAgentDesktopHost {
         ? gateDecision.action === 'approve' || gateDecision.action === 'edit'
         : human !== undefined ? human.accepted !== false : input.humanConfirmed !== undefined
       const decided = input.action === 'continue' && explicitDecision && explicitDecision.action !== 'respond'
+      const refreshRequired=this.activeSelectiveRefresh(snapshot)
+      this.assertSelectiveRefreshEffect(snapshot,undefined,refreshRequired)
       const model: AgentModelPort = decided
         ? {
             decide: async () => {
@@ -2061,7 +2124,15 @@ export class FlowAgentDesktopHost {
         } : {}),
         tools: {
           ...nativeToolPort,
-          search: createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')
+          execute: (command,signal) => {
+            this.assertSelectiveRefreshEffect(snapshot,command,refreshRequired)
+            return nativeToolPort.execute(command,signal)
+          },
+          search: (query,signal) => {
+            if(refreshRequired||this.activeSelectiveRefresh(snapshot))
+              throw new AgentRuntimeError('AGENT_TOOL_DENIED','selective-refresh')
+            return createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')(query,signal)
+          }
         },
         telemetry,
         diagnostics: { traceId: input.traceId, spanId: input.spanId },
@@ -2070,6 +2141,7 @@ export class FlowAgentDesktopHost {
           if (projectSemanticRevision(file) !== fixed.semanticRevision)
             throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'revision')
           this.assertPiSkillSnapshot(fixed, false)
+          this.assertSelectiveRefreshEffect(fixed,undefined,refreshRequired)
         }
       })
       this.active.set(key, runtime)

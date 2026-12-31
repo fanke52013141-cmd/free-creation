@@ -40,8 +40,38 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'project.nodeVisibility.set': ['openProject'],
   'project.generationConcurrency.get': ['project'],
   'project.generationConcurrency.set': ['project'],
+  'flowPlan.suggest':['openProject','stageWorkspaceV1','verifiedModel'],
+  'flowMethod.export': ['openProject', 'stageWorkspaceV1'],
+  'flowMethod.importPreview': ['openProject', 'stageWorkspaceV1'],
   'flowAgent.catalog': ['openProject'],
   'flowAgent.inspect': ['openProject', 'agentNode'],
+  'flowStage.list': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.get': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.open': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.save': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.fork': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.archive': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.context': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.discuss': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.discussionScope': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.authorizeDiscussion': ['openProject', 'stageWorkspaceV1', 'desktopConfirmation'],
+  'flowStage.revokeDiscussion': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.requestAccess': ['openProject', 'stageWorkspaceV1', 'desktopConfirmation'],
+  'flowStage.revokeAccess': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.feature': ['openProject'],
+  'flowStage.revisionHistory.list': ['openProject','stageWorkspaceV1'],
+  'flowStage.revisionHistory.clone': ['openProject','stageWorkspaceV1','desktopConfirmation'],
+  'flowStage.refresh.discover':['openProject','stageWorkspaceV1'],
+  'flowStage.refresh.resume':['openProject','stageWorkspaceV1','desktopConfirmation','humanSubmission'],
+  'flowStage.refresh.preview':['openProject','stageWorkspaceV1'],
+  'flowStage.refresh.apply':['openProject','stageWorkspaceV1','desktopConfirmation'],
+  'flowStage.refresh.inspect':['openProject','stageWorkspaceV1'],
+  'flowStage.refresh.recover':['openProject','stageWorkspaceV1'],
+  'flowStage.previewAdoption': ['openProject','stageWorkspaceV1'],
+  'flowStage.applyAdoption': ['openProject','stageWorkspaceV1','desktopConfirmation'],
+  'flowStage.inspectAdoption': ['openProject','stageWorkspaceV1'],
+  'flowStage.recoverAdoption': ['openProject','stageWorkspaceV1'],
+  'flowStage.cancelAdoption': ['openProject','stageWorkspaceV1'],
   'flowStage.context.preview': ['openProject', 'agentNode'],
   'flowStage.rework': ['openProject', 'agentNode'],
   'flowStage.reworkPreview': ['openProject', 'agentNode'],
@@ -131,7 +161,9 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
 }
 
 /** 业务错误码目录：code → 人读含义 + 调用方该做什么。 */
+import { WORKSPACE_ERRORS } from '../agent-flow/workspace-errors'
 export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hint: string }[] = [
+  ...Object.entries(WORKSPACE_ERRORS).map(([code,meaning])=>({code,meaning,hint:'查看当前阶段和分支状态，必要时重新确认权限；不自动重发。'})),
   {
     code: 'SKILL_CATALOG_PROJECT_INACTIVE',
     meaning: '技能目录要求目标项目已在桌面打开且有可信本机保存',
@@ -333,6 +365,8 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
     meaning: '已准入但结果未知（不能假定失败）',
     hint: '用 run.get / list 核对真实结果'
   },
+  { code: 'COMPOSITE_UPGRADE_ROLLED_BACK', meaning: '节点流升级保存失败，已核实原图和存储索引未变',
+    hint: '处理存储故障，重新读取并预检；本次不可自动重试' },
   { code: 'PUBLISH_DENIED', meaning: '人工拒绝了发布', hint: '不要重放；征求新授权' },
   {
     code: 'VERSION_IMMUTABLE',

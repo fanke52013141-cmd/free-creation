@@ -130,6 +130,41 @@ const stage = {
   acceptedAt: 2, stale: false
 }
 
+describe('manual revision workbench binding', () => {
+  it('keeps the prior official identity until B; a newer provisional task cannot appear as current', () => {
+    const old = completeFacts()
+    old.record.snapshot.coordinatorTaskId = 'run'
+    const parent = coordinator()
+    parent.stageDeliveries = [stage]
+    parent.stageRevision = { revisionId: 'revision-1', oldTaskId: 'task', newTaskId: 'manual-new' }
+    parent.children.push({ ...parent.children[0], taskId: 'manual-new', stageRevisionRound: 2 })
+    expect(specialistWorkbench({ ...old, parent }).delivery).toMatchObject({state: 'confirmed',refs: [v2]})
+    const provisional = completeFacts()
+    provisional.record.snapshot.coordinatorTaskId = 'run'
+    provisional.record.snapshot.taskId = 'manual-new'
+    provisional.task.taskId = 'manual-new'
+    provisional.record.snapshot.revisionOf = {
+      revisionId: 'revision-1', oldTaskId: 'task', round: 2, baseRef: v2, baseDigest: digest('c')
+    }
+    expect(specialistWorkbench({ ...provisional, parent })).toMatchObject({
+      phase: 'delivery-pending', delivery: {state: 'pending', refs: []}
+    })
+    // B must replace the binding and prove the exact new revision, not re-use old consent.
+    delete parent.stageRevision
+    parent.children = parent.children.slice(1)
+    parent.stageDeliveries = [{...stage, taskId: 'manual-new'}]
+    expect(specialistWorkbench({...provisional,parent}).delivery.state).toBe('unavailable')
+    parent.stageDeliveries = [{...stage, taskId: 'manual-new',
+      sourceRevisionId: 'revision-1', previousRefs: [v1]}]
+    expect(specialistWorkbench({...provisional,parent,outputsAvailable:()=>false}).delivery.state).toBe('unavailable')
+    expect(specialistWorkbench({...provisional,parent}).delivery.state).toBe('confirmed')
+    parent.stageRefreshRequired = ['shape:expert']
+    expect(specialistWorkbench({...provisional,parent})).toMatchObject({
+      phase:'stale',delivery:{state:'none',refs:[]}
+    })
+  })
+})
+
 describe('specialist authoritative delivery evidence', () => {
   it('reports a standalone completed asset only if the immutable version and exact consent still exist', () => {
     const checks = completeFacts()

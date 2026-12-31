@@ -1,3 +1,4 @@
+import { rootIdentityMatches, savedRootMatches, terminalAgentResult, type ExternalRootProjection } from '@shared/agent-flow/external-root-projection'
 import type { Editor, TLShapeId } from 'tldraw'
 import {
   effectiveInputGrantMatches,
@@ -24,6 +25,7 @@ import { useAppStore } from '../stores/app'
 import { DiagnosticsProducer, newProducerId, newTraceId, newSpanId } from '@shared/observability'
 import { emitDiagnosticsEvent } from './diagnosticsReporter'
 import type { AgentPublication } from '@shared/agent-flow/coordination'
+import { prepareRevisionProjection } from '@shared/agent-flow/stage-revision-projection'
 
 const producer = new DiagnosticsProducer({
   process: 'renderer',
@@ -86,12 +88,42 @@ function data<T>(result: IpcEnvelope<T>): T {
 }
 
 /** Replays an authoritative child task through its public executor to publish saved outputs. */
-export async function publishFlowAgent(editor: Editor, grant: AgentPublication): Promise<void> {
+export async function publishFlowAgent(editor: Editor, grant: AgentPublication | ExternalRootProjection): Promise<void> {
   try {
     assertActiveProject(editor, grant.projectId)
     const file = data(await window.api.openProject(grant.projectId))
     if (!file || (await canvasSemanticRevision(editor, file)) !== grant.semanticRevision)
       throw new Error('FLOW_REVISION_CONFLICT')
+    if (grant.kind === 'external-root-receipt') {
+      const current = data(await window.api.inspectFlowAgent({ projectId: grant.projectId, nodeId: grant.nodeId }))
+      assertActiveProject(editor, grant.projectId)
+      const shape = editor.getShape<NodeCardShape>(grant.nodeId as TLShapeId)
+      const result = terminalAgentResult(grant.receipt)
+      if (!shape || shape.props.nodeType !== 'agent' || !rootIdentityMatches(current, grant.receipt) ||
+          !result || grant.taskId !== grant.receipt.task.taskId) throw new Error('FLOW_TASK_CONFLICT')
+      if (!savedRootMatches(shape.meta, grant.receipt)) {
+        const applied = await runNodeManually(editor, grant.projectId, [], shape.id, undefined, grant)
+        if (applied.status !== 'done') throw new Error('FLOW_PUBLICATION_UNCONFIRMED')
+        assertActiveProject(editor, grant.projectId)
+      }
+      // Normal output validation and materialization, with no second host or model admission.
+      await ensureCanvasSaved(grant.projectId)
+      return
+    }
+    if(grant.stageRevision){
+      const task=data(await window.api.inspectFlowAgent({projectId:grant.projectId,nodeId:grant.nodeId}))
+      // Recheck current canvas and scope after the asynchronous inspection. Then use the
+      // exact live shape and CAS synchronously; never run the ordinary node executor.
+      assertActiveProject(editor,grant.projectId)
+      if(!task||task.taskId!==grant.taskId||currentIntent(editor,file)!==canonicalFlowJson(semanticProjectPayload(file)))throw Error('FLOW_REVISION_CONFLICT')
+      const shape=editor.getShape<NodeCardShape>(grant.nodeId as TLShapeId)
+      if(!shape||shape.props.nodeType!=='agent')throw Error('FLOW_NODE_MISSING')
+      const prepared=prepareRevisionProjection(shape.meta,task,grant.stageRevision)
+      if(prepared.state==='conflict')throw Error('FLOW_STAGE_REVISION_PROJECTION_CONFLICT')
+      if(prepared.state==='apply')editor.updateShape({id:shape.id,type:'node-card',meta:{...shape.meta,...prepared.patch} as NodeCardShape['meta']})
+      await ensureCanvasSaved(grant.projectId)
+      return
+    }
     if (grant.kind === 'review') {
       const shape = editor.getShape<NodeCardShape>(grant.nodeId as TLShapeId)
       if (!shape || shape.props.nodeType !== 'ai-review') throw new Error('FLOW_NODE_MISSING')

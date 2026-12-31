@@ -5,6 +5,8 @@ import { flowAgentFailureMessage } from '@shared/agent-flow/failure-messages'
 import { useFlowFocusStore } from '../stores/flowFocus'
 import { useGatewayStore } from '../stores/gateway'
 import { runNodeManually } from '../engine/executor'
+import { useConfirmStore } from '../stores/confirm'
+import { readAdoptionBookmark,writeAdoptionBookmark,clearAdoptionBookmark } from './adoption-receipt'
 import { ensureCanvasSaved } from './flow-asset-actions'
 
 type Coordinator = { nodeId: string; title: string }
@@ -139,7 +141,34 @@ export async function continueObservedFlow(
         latest.data.waitRevision !== options.materialWaitRevision))) {
     return { ok: false, message: '流程状态已变化，请查看最新进度；未启动新任务。' }
   }
-  const expected = { taskId: latest.data.taskId, waitRevision: latest.data.waitRevision,
+  let adoptionIdentity:{adoptionDigest:string;adoptionEventId:string}|undefined
+  if(adoption&&!options.dispatchOnly) {
+    const query={projectId,nodeId,expectedTaskId:observed.taskId,expectedWaitRevision:observed.waitRevision}
+    const previous=readAdoptionBookmark(projectId,nodeId)
+    if(previous) {
+      const history=await window.api.readFlowAdoptionReceipt(previous)
+      if(!history.ok)return {ok:false,message:'原采用事件尚未核实，请核对原任务；本次不会重复采用。'}
+      if(history.data){clearAdoptionBookmark(projectId,nodeId,previous.eventId);return {ok:true,message:'已读取原采用回执'} }
+      // Only confirmed absence of the original event permits a new explicit review.
+      clearAdoptionBookmark(projectId,nodeId,previous.eventId)
+    }
+    const checked=await window.api.previewFlowAdoption(query)
+    if(!checked.ok||!checked.data||!isCurrent()||checked.data.binding.childTaskId!==adoption.taskId)
+      return {ok:false,message:'待采用候选已变化，需重新核对所有版本。'}
+    const preview=checked.data
+    const confirmed=await useConfirmStore.getState().confirm({
+      title:`采用「${preview.binding.childNodeId}」的 ${preview.values.length} 份产出并继续流程`,
+      confirmText:'采用并继续',cancelText:'取消',adoptionPreview:preview
+    })
+    if(!confirmed||!isCurrent())return {ok:false,message:'已取消采用，未继续流程。'}
+    const observedAfter=await window.api.previewFlowAdoption(query)
+    if(!isCurrent()||!observedAfter.ok||observedAfter.data.digest!==preview.digest)
+      return {ok:false,message:'候选或画布已变化，请重新核对。'}
+    const eventId=crypto.randomUUID()
+    if(!writeAdoptionBookmark({...query,eventId}))return {ok:false,message:'无法记录原事件身份，未提交采用。'}
+    adoptionIdentity={adoptionDigest:preview.digest,adoptionEventId:eventId}
+  }
+  const expected = { taskId: latest.data.taskId, waitRevision: latest.data.waitRevision,...adoptionIdentity,
     ...(options.dispatchOnly ? { dispatchOnly: true as const } : {}) }
   editor.updateShape({ id: nodeId, type: 'node-card', meta: { agentTask: JSON.stringify(latest.data) } })
   const run = await runNodeManually(
@@ -148,6 +177,9 @@ export async function continueObservedFlow(
     options.material !== undefined ? { taskId: expected.taskId, waitRevision: expected.waitRevision, text: options.material } : undefined,
     undefined, undefined, expected
   )
-  if (run.waiting || run.status === 'done') return { ok: true }
+  if (run.waiting || run.status === 'done') {
+    if(adoptionIdentity)clearAdoptionBookmark(projectId,nodeId,adoptionIdentity.adoptionEventId)
+    return { ok: true }
+  }
   return { ok: false, message: run.reason ?? '继续未确认，请核对运行状态。' }
 }

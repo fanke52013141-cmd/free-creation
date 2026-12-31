@@ -132,6 +132,8 @@
 .chat-file-preview:popover-open {
   overflow: auto;
   position: fixed;
+  box-sizing: border-box;
+  overflow-y: auto;
   inset: auto;
   margin: 0;
   display: grid;

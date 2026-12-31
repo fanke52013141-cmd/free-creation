@@ -1,3 +1,6 @@
+import { usePlanFeature } from './use-plan-feature'
+import {FlowPlanComposer} from './FlowPlanComposer'
+import { FlowMethodTransfer } from './FlowMethodTransfer'
 import { contextMaterialBudget } from '../../../shared/agent-flow/material-budget'
 import { publishFlowGraphFromCanvas, restoreFlowGraph } from './flow-build-actions'
 import { continueObservedFlow, controlFlowDispatch, flowDispatchAction, flowDispatchLabel, useFlowCoordinator, useFlowDispatchBusy } from './flow-controls'
@@ -7,6 +10,7 @@ import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { Icon, type IconName } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { useNodePanelStore } from '../stores/nodePanel'
+import { recoverAdoptionBookmark } from './adoption-receipt'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
 import { declaredFlowPiIssues } from './flow-pi-readiness'
@@ -167,6 +171,7 @@ function StepCard({
 }
 
 export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPanelProps): React.JSX.Element {
+  const planEnabled = usePlanFeature(projectId)
   const coordinators = useComputedValue('flow overview coordinators', () => discoverCoordinators(editor),
     (a, b) => a.length === b.length && a.every((item, i) => item.nodeId === b[i].nodeId && item.title === b[i].title),
     [editor])
@@ -174,6 +179,16 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   const selected = selection.coordinator?.nodeId ?? null
   const { overview, canvasVersion, loaded, refreshFailed } = useFlowRunReadout(projectId, selected)
   const [continuing, setContinuing] = useState(false)
+  useEffect(()=>{
+    if(!selected)return
+    let current=true
+    void recoverAdoptionBookmark(projectId,selected).then(result=>{
+      if(!current)return
+      if(result==='returned')toast('已恢复原采用事件的只读回执，不重复执行。')
+      if(result==='unknown')toast('原采用事件结果待核对，不要重复提交。')
+    })
+    return ()=>{current=false}
+  },[projectId,selected])
   const [materialDraft, setMaterialDraft] = useState({ key: '', text: '' })
   const working = useRef(false)
   const scopeRef = useRef({ editor, projectId, selected })
@@ -332,19 +347,19 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
     }, '流程定义恢复失败')
   }
 
-  const publishDefinition = async (): Promise<void> => {
+  const publishDefinition = async (saveMethod = false): Promise<void> => {
     if (!editor || !canvasVersion) return
     const { buildId } = canvasVersion
     await runOperation(async () => {
       const confirmed = await useConfirmStore.getState().confirm({
-        title: '发布画布定义为新版本？',
+        title: saveMethod ? '保存为我的流程？' : '发布画布定义为新版本？',
         message: '发布会校验当前节点和连线，并将这个版本用于下一次运行。',
-        confirmText: '发布新版本', cancelText: '取消'
+        confirmText: saveMethod ? '保存流程' : '发布新版本', cancelText: '取消'
       })
       if (!confirmed || !isCurrent()) return
       try {
         const published = await publishFlowGraphFromCanvas(editor, projectId, buildId)
-        if (isCurrent()) toast('已发布 v' + (published.sourceGraph?.version ?? 1))
+        if (isCurrent()) toast((saveMethod?'已保存我的流程 v':'已发布 v') + (published.sourceGraph?.version ?? 1))
       } catch (error) {
         if (isCurrent()) toast(error instanceof Error ? error.message : '流程定义发布失败')
       }
@@ -410,6 +425,39 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
       </div>
     )
   )
+  const pin=canvasVersion?.sourceGraph
+  const idleMethod=Boolean(loaded && !refreshFailed && (!overview || ['failed','completed','cancelled'].includes(overview.state)))
+  const runSavedMethod=async():Promise<void>=>{
+    if(!editor || !selected || !pin || !idleMethod || canvasVersion?.diverged)return
+    await runOperation(async()=>{
+      const accepted=await useConfirmStore.getState().confirm({
+        title:'换一份素材再做一次？',
+        message:'将在当前画布按 v'+pin.version+' 开始独立运行，不续接旧任务。请先更换画布输入；若流程以人工输入开始，请在新任务中提交素材。',
+        confirmText:'开始新一次',cancelText:'取消'
+      })
+      if(!accepted || !isCurrent())return
+      const {startSavedMethod}=await import('./flow-method-actions')
+      if(!isCurrent())return
+      const result=await startSavedMethod(editor,projectId,selected as TLShapeId,pin,isCurrent)
+      if(!result)return
+      if(isCurrent())toast(result.status==='done'?'本次运行已完成':result.reason??'请查看本次运行状态')
+    },'启动新一次流程失败，请核对当前版本。')
+  }
+  const [methodFeature,setMethodFeature]=useState('')
+  useEffect(()=>{
+    let current=true
+    const check=()=>{const api=window.api;if(!api?.flowStageFeature)return
+      void api.flowStageFeature({projectId}).then(r=>{if(current)setMethodFeature(r.ok&&r.data.enabled?projectId:'')}).catch(()=>{if(current)setMethodFeature('')})}
+    check();window.addEventListener('focus',check);return()=>{current=false;window.removeEventListener('focus',check)}
+  },[projectId])
+  const methodsEnabled=methodFeature===projectId
+  const methodActions=methodsEnabled && canvasVersion && !canvasVersion.diverged && (
+    <div className="fo-method-actions" aria-label="我的流程">
+      {!pin && <button type="button" className="fo-btn" disabled={actionsDisabled||!idleMethod} onClick={()=>void publishDefinition(true)}>保存为我的流程</button>}
+      {pin && <><span>我的流程 · v{pin.version}</span><button type="button" className="fo-btn" disabled={actionsDisabled||!idleMethod} onClick={()=>void runSavedMethod()}>换一份素材再做一次</button></>}
+    </div>
+  )
+  const transfer=methodsEnabled && editor ? <FlowMethodTransfer key={JSON.stringify([projectId,selected,pin?.contentHash])} projectId={projectId} pin={canvasVersion?.diverged?undefined:pin}/> : null
   const reviewingLiveDefinition = !overview || ['failed', 'completed', 'cancelled'].includes(overview.state)
   const capabilityNotice = reviewingLiveDefinition && piIssues.length > 0 && (
     <details className="fo-gated-note" data-flow-pi-preflight="" open={piIssues.length === 1}>
@@ -431,6 +479,9 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
       <div className="flow-overview">
         {flowSelector && <header className="fo-header">{flowSelector}</header>}
         <div className="fo-body">
+          {planEnabled && <FlowPlanComposer key={projectId} projectId={projectId}/>}
+          {methodActions}
+          {transfer}
           {versionNotice}
           {capabilityNotice}
           <p role="status">{!loaded ? '正在读取流程总览…' : refreshFailed ? '读取流程失败，正在重试…' : '流程尚未运行'}</p>
@@ -443,6 +494,8 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
       <div className="flow-overview fo-empty">
         <Icon name="agent" size={30} />
         <p>画布上还没有主控 Agent。</p>
+        {planEnabled && <FlowPlanComposer key={projectId} projectId={projectId}/>}
+        {transfer}
         <span>将 Agent 节点设为主控并运行，即可在此跟踪进度与待办。</span>
       </div>
     )
@@ -502,6 +555,7 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   return (
     <div className="flow-overview">
       <header className="fo-header">
+        {planEnabled && <FlowPlanComposer key={projectId} projectId={projectId}/>}
         {flowSelector}
         <div className="fo-header-main">
           <div className="fo-header-title">
@@ -540,6 +594,8 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
             <div className="fo-source-full">{overview.sourceGraph.definitionId}</div>
           </details>
         )}
+        {methodActions}
+        {transfer}
         {versionNotice}
         {capabilityNotice}
         {overview.goal && (

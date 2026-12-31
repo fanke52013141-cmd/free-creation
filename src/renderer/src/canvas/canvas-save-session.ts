@@ -14,6 +14,19 @@ function sameDocument(a: StoreSnapshotLike, b: StoreSnapshotLike): boolean {
 export class CanvasSaveSession {
   baseline: StoreSnapshotLike | undefined
   pending: StoreSnapshotLike | undefined
+  private projectionOriginal: StoreSnapshotLike | undefined
+  get projectionPending(): boolean {
+    return this.projectionOriginal !== undefined && this.pending === this.projectionOriginal
+  }
+  beginProjection(original: StoreSnapshotLike): void {
+    this.projectionOriginal = original
+    this.pending = original
+  }
+  finishProjection(original: StoreSnapshotLike): void {
+    if (this.projectionOriginal !== original) return
+    this.projectionOriginal = undefined
+    if (this.pending === original) this.pending = undefined
+  }
   reloadId = 0
   ready = false
   private lastWarning = 0
@@ -34,6 +47,22 @@ export class CanvasSaveSession {
     const reference = this.pending ?? this.baseline
     if (this.needsInitialization && !this.pending) return true
     return !reference || !sameDocument(reference, editor.store.getStoreSnapshot('document'))
+  }
+
+  /** Only the acknowledged baseline, never a pending candidate, proves that a
+   * delivered edit watermark is already represented by the durable document. */
+  hasCommittedDocument(editor: Editor | null): boolean {
+    return Boolean(editor && this.ready && !this.pending && !this.needsInitialization &&
+      this.baseline && sameDocument(this.baseline, editor.store.getStoreSnapshot('document')))
+  }
+
+  /** During a projected write the live original is not a second candidate.
+   * Closing preserves only independent dirty edits in a separate recovery copy;
+   * a normal save keeps its existing sync-save then recovery fallback. */
+  closeDisposition(editor: Editor): 'none' | 'normal' | 'recovery-only' {
+    const dirty = this.hasUncommittedDocument(editor)
+    if (this.projectionPending) return dirty ? 'recovery-only' : 'none'
+    return this.pending || dirty ? 'normal' : 'none'
   }
 
   /** Latest graph reads must reflect new documents and edits that tldraw has not

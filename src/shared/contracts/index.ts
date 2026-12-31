@@ -48,6 +48,35 @@ import type {
 } from '@free-creation/model-contracts'
 
 export const IPC = {
+  flowStage: {
+    list: 'flow-stage:list',
+    get: 'flow-stage:get',
+    open: 'flow-stage:open',
+    save: 'flow-stage:save',
+    fork: 'flow-stage:fork',
+    archive: 'flow-stage:archive',
+    context: 'flow-stage:context',
+    discuss: 'flow-stage:discuss',
+    discussionScope: 'flow-stage:discussionScope',
+    authorizeDiscussion: 'flow-stage:authorizeDiscussion',
+    revokeDiscussion: 'flow-stage:revokeDiscussion',
+    requestAccess: 'flow-stage:requestAccess',
+    revokeAccess: 'flow-stage:revokeAccess',
+    feature: 'flow-stage:feature',
+    listRevisionHistory: 'flow-stage:listRevisionHistory',
+    cloneRevisionHistory: 'flow-stage:cloneRevisionHistory',
+    refreshPreview: 'flow-stage:refreshPreview',
+    refreshApply: 'flow-stage:refreshApply',
+    refreshInspect: 'flow-stage:refreshInspect',
+    refreshRecover: 'flow-stage:refreshRecover',
+    refreshDiscover: 'flow-stage:refreshDiscover',
+    refreshResume: 'flow-stage:refreshResume',
+    previewAdoption: 'flow-stage:previewAdoption',
+    applyAdoption: 'flow-stage:applyAdoption',
+    inspectAdoption: 'flow-stage:inspectAdoption',
+    recoverAdoption: 'flow-stage:recoverAdoption',
+    cancelAdoption: 'flow-stage:cancelAdoption',
+  },
   piCapabilities: { manage: 'pi-capabilities:manage' },
   skillLibrary: {
     catalog: 'skill-library:catalog',
@@ -56,6 +85,7 @@ export const IPC = {
     install: 'skill-library:install'
   },
   flowAgents: {
+    methodExport: 'flow-method:export', methodInspect:'flow-method:inspect', methodImportPreview:'flow-method:import-preview',
     review: 'flow-agents:review',
     build: 'flow-agents:build',
     pause: 'flowAgents:pause',
@@ -63,6 +93,8 @@ export const IPC = {
     // O1：协调器可信状态投影（main→renderer，正常模式可用；来源 agent，仅内部）。
     stateProjection: 'flowAgents:stateProjection',
     run: 'flow-agents:run',
+    adoptionPreview:'flow-agents:adoption-preview',
+    adoptionReceipt:'flow-agents:adoption-receipt',
     inspect: 'flow-agents:inspect',
     // 流程总览（只读投影）：与外部 flowRun.overview 同一 CoordinationStore.overview 实现。
     overview: 'flow-agents:overview',
@@ -655,8 +687,10 @@ export interface RenameProjectInput {
 
 export interface SaveProjectInput {
   id: string
-  /** Detached execution writes can race a project reopening in the same renderer. */
+  /** Old image-only clients use the same scoped notification semantics. */
   backgroundImage?: true
+  /** Detached execution writes can race a project reopening in the same renderer. */
+  backgroundGeneration?: true
   tldrawSnapshot?: unknown
   graph?: { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
   /**
@@ -1139,6 +1173,8 @@ export interface IterationIdentity {
   itemRunId: string
 }
 export interface GenerationScope {
+  /** A resume may retrieve an existing receipt only. Never authorize a new submission. */
+  recoveryOnly?: true
   nodeId: string
   iteration?: IterationIdentity
   index?: number
@@ -1342,7 +1378,7 @@ export type GatewayEvent =
   | { kind: 'chat-reasoning'; taskId: string; text: string }
   | { kind: 'chat-image'; taskId: string; image: import('../types').ChatImageAttachment }
   | { kind: 'chat-done'; taskId: string }
-  | { kind: 'chat-error'; taskId: string; error: string }
+  | { kind: 'chat-error'; taskId: string; error: string; dispatchEvidence?: 'local-not-sent' }
   | { kind: 'video-status'; taskId: string; status: string; message?: string }
   | {
       kind: 'video-done'

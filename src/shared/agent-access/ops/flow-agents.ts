@@ -1,3 +1,5 @@
+import {FlowPlanRequest, FlowPlanReply} from '../../agent-flow/flow-plan'
+import {MethodExportInputSchema,MethodImportInputSchema,MethodSelectionSchema,PackageSchema} from '../../agent-flow/method-contracts'
 import { ScopedDiscussionContextSchema, ScopedDiscussionSelectionSchema } from '../../agent-flow/scoped-discussion'
 import { HumanTaskValueSchema } from '../../agent-flow/node-contracts'
 import { HandoffNoteSchema } from '../../agent-flow/stage-contracts'
@@ -272,6 +274,8 @@ const reviewDecisionDto = z
 const flowDefinitionDto = FlowDefinitionSchema
 
 export const FLOW_AGENTS_OPERATIONS = {
+  'flowMethod.export': {effect:'read',idempotent:true,destructive:false,cost:'none',description:'导出指定版本的不含项目正文、密钥和历史的可复用方法包',input:MethodExportInputSchema},
+  'flowMethod.importPreview': {effect:'write',idempotent:true,destructive:false,cost:'none',description:'使用目标项目重新绑定素材和能力，仅生成预览，不运行、不继承授权、不自动应用',input:MethodImportInputSchema},
   'flowAgent.inspect': {
     effect: 'read',
     idempotent: true,
@@ -386,6 +390,11 @@ export const FLOW_AGENTS_OPERATIONS = {
     description:
       'O4-P5：把 FlowGraph 编译为画布图预览（节点配置+边+派生状态机，与建图预览同构）；只读预览不写画布；非法图返回 ok=false 与错误',
     input: z.object({ graph: FlowGraphSchema }).strict()
+  },
+  'flowPlan.suggest': {
+    effect:'write',idempotent:true,destructive:false,cost:'none',
+    description:'从受支持的任务描述或显式模板生成可修改的流程预览。不会执行节点；须在桌面确认才能落图。',
+    input:FlowPlanRequest
   },
   'flowGraph.propose': {
     effect: 'write',
@@ -558,6 +567,7 @@ export const FLOW_AGENTS_OPERATIONS = {
       .extend({
         nodeId,
         action: z.enum(['start', 'continue', 'reconcile', 'restore']),
+        methodVersion: MethodSelectionSchema.optional(),
         eventId: flowId.optional(),
         expectedTaskId: flowId.optional(),
         expectedWaitRevision: z.number().int().nonnegative().optional(),
@@ -696,6 +706,8 @@ const canvasVersionDto = z.object({
           }).strict().optional()
 
 export const FLOW_AGENTS_OUTPUTS = {
+  'flowMethod.export': project.extend({methodPackage:PackageSchema}).strict(),
+  'flowMethod.importPreview': project.extend({preview:graphPreviewView}).strict(),
   'flowAgent.inspect': z
     .object({
       projectId: identifier,
@@ -847,6 +859,10 @@ export const FLOW_AGENTS_OUTPUTS = {
           waitRevision: z.number().int().nonnegative().optional(),
           waitReason: flowTaskView.shape.waitReason,
           canResumeDispatch: z.boolean().optional(),
+          selectiveRefreshHumanWait: z.object({
+            nodeId: flowId, taskId: flowId, waitRevision: z.number().int().positive().safe(),
+            inputPlanHash: z.string().regex(/^sha256:[a-f0-9]{64}$/)
+          }).strict().optional(),
           contextMaterialWait: z.object({
             stageKey: flowId,
             waitRevision: z.number().int().nonnegative(),
@@ -989,6 +1005,7 @@ export const FLOW_AGENTS_OUTPUTS = {
         .max(FLOW_GRAPH_ERROR_LIMIT)
     })
     .strict(),
+  'flowPlan.suggest': FlowPlanReply,
   'flowGraph.propose': z
     .object({
       ok: z.boolean(),

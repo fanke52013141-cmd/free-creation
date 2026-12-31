@@ -1,10 +1,10 @@
 # 节点引用呈现规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 1f87e5a2
-> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
-> verification-scope: 单排引用、详情、复制/播放与真实值契约的静态核对；未做全部节点 UI 验收
+> last-verified: 2026-12-29
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 紧凑来源标识、溢出计数、媒体布局、顺序、多图槽位与模板语义边绑定；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 
 > **v2.2 现行呈现（2026-11-04 起生效）**：图片/视频仍为 `48×36` 真实缩略图。其他类型统一为紧凑的「来源节点实际序号 + 类型图标」（如 01 号文本显示 `01` 后跟 T 图标，可访问标识 `01T`；音频用波形图标、音色用音色标识 `01V`、JSON 用结构图标、文件用文档图标）。非媒体条目默认宽 `56px`，超长来源编号按内容增宽；不再常驻角色/正文/文件名摘要，也不因只有一个文本引用而拉满整行。顺序、36px 单排、`+N`、Portal 悬浮详情、复制/播放、真值处理和 44px 高度预算保持不变。

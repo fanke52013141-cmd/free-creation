@@ -21,6 +21,8 @@ export interface FlowRunOverview {
   waitReason?: FlowAgentView['waitReason']
   canResumeDispatch?: boolean
   code?: string
+  /** Main-owned saved C4 waiting binding. This is metadata, never a send grant or a human decision. */
+  selectiveRefreshHumanWait?: { nodeId: string; taskId: string; waitRevision: number; inputPlanHash: string }
   contextMaterialWait?: { stageKey: string; waitRevision: number; limitBytes?: number; retainedBytes?: number }
   executionMode: 'model' | 'fixed-order' | 'graph'
   sourceGraph?: import('./flow-definition').FlowGraphSource

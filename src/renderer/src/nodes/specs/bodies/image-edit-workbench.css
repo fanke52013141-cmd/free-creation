@@ -275,6 +275,22 @@
   outline-offset: 2px;
 }
 
+/* The control column changes height while a draft gains its first mark. Keep its
+   intrinsic size out of the image plane: pointer positions stay in the original
+   image coordinates, and long controls remain independently keyboard-scrollable. */
+@media (min-width: 761px) {
+  .image-edit-settings-workbench {
+    height: 100%;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .image-edit-settings-workbench .image-edit-sidebar {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
 @media (max-width: 760px) {
   .image-edit-settings-workbench {
     grid-template-columns: minmax(0, 1fr);

@@ -35,17 +35,23 @@ const EXPLICIT_RECOVERY_CODES = new Set([
 export function createExecutionGateway(
   beforeSubmit?: (mayBill: boolean) => void,
   projectId?: string,
-  onKnownOutcome?: (code?: string) => void,
+  onKnownOutcome?: (code?: string, imageReceipt?: boolean, savedPrefix?: number) => void,
   observer?: GenerationObserver,
-  onCancel?: (listener: () => void) => () => void
+  onCancel?: (listener: () => void) => () => void,
+  recoveryOnlyImage = false
 ): GatewayClient {
   // 先检查取消，再登记可能已提交。查询、事件、取消、清理不受此门禁影响。
-  const submit = async <T>(send: () => Promise<T>, mayBill = true): Promise<T> => {
+  // Scoped to one executor invocation. Acknowledged image assets only qualify a later
+  // original-order lookup; success alone is never permission to replay a partial batch.
+  let imagePrefix: { scope: string; length: number } | undefined
+  const submit = async <T>(send: () => Promise<T>, mayBill = true, imageReceipt = false, savedPrefix = 0): Promise<T> => {
+    if (recoveryOnlyImage && mayBill && !imageReceipt)
+      throw new Error('原生图任务恢复仅允许取回图片')
     beforeSubmit?.(mayBill)
     const result = await send()
     const reply = result as { ok?: boolean; error?: { code?: string } } | null
     if (mayBill && reply?.ok === false && EXPLICIT_RECOVERY_CODES.has(reply.error?.code ?? ''))
-      onKnownOutcome?.(reply.error?.code)
+      onKnownOutcome?.(reply.error?.code, imageReceipt, savedPrefix)
     return result
   }
   const cancelableGeneration = async <T>(send: (requestId?: string) => Promise<T>): Promise<T> => {
@@ -85,8 +91,21 @@ export function createExecutionGateway(
       projectId && !input.projectId ? { ...input, projectId } : input
     )),
     chatCancel: (taskId) => window.api.gateway.chatCancel(taskId),
-    imageGenerate: (input) =>
-      submit(() =>
+    imageGenerate: async (input) => {
+      if (recoveryOnlyImage) {
+        if (!input.generation?.nodeId) throw new Error('原单恢复缺少节点绑定')
+        input = { ...input, generation: { ...input.generation, recoveryOnly: true } }
+      }
+      const gen = input.generation
+      const item = gen?.iteration
+      const scope = gen?.nodeId && item
+        ? JSON.stringify([input.projectId, gen.nodeId, item.loopId, item.itemId, item.itemRunId, gen.count])
+        : undefined
+      const index = gen?.index ?? 0
+      if (index === 0) imagePrefix = scope ? {scope, length: 0} : undefined
+      const prefix = scope && imagePrefix?.scope === scope && imagePrefix.length === index
+        ? imagePrefix : undefined
+      const reply = await submit(() =>
         observeGeneration(
           observer,
           input.projectId,
@@ -94,8 +113,12 @@ export function createExecutionGateway(
           () => cancelableGeneration((requestId) => requestId
             ? window.api.gateway.imageGenerate(input, requestId)
             : window.api.gateway.imageGenerate(input))
-        )
-      ),
+        ), true, Boolean(scope), prefix?.length ?? 0
+      )
+      if (prefix && reply.ok && reply.data?.id && reply.data.path && reply.data.mime?.startsWith('image/'))
+        prefix.length++
+      return reply
+    },
     imageEdit: (input) =>
       submit(() =>
         observeGeneration(

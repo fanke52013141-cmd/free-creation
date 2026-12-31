@@ -20,8 +20,16 @@
  *   端口自身不承担鉴权，也不扩大 GUI 内部发送者校验的语义。
  */
 export interface FlowAgentAccessPort {
+  suggestPlan?(raw:unknown, principal:string):Promise<import('../../shared/agent-flow/flow-plan').FlowPlanReply>
   /** 与 GUI 面板完全同一运行入口；raw 由调用方按 FlowAgentRunSchema 构造。 */
   run(raw: unknown): Promise<unknown>
+  /** An explicitly selected immutable method uses the existing run preflight, charge and human gates. */
+  runMethod?(run:unknown, method: import('../../shared/agent-flow/method-contracts').MethodSelection): Promise<unknown>
+  exportMethod?(raw:unknown): import('../../shared/agent-flow/method-contracts').MethodPackage
+  importMethodPreview?(raw:unknown): Promise<import('../../shared/agent-flow/flow-graph-compiler').FlowGraphPreview>
+  /** Narrow readonly review, kept in trusted adapter: no raw proof bypass through CLI/MCP tools. */
+  previewAdoption?(query:import('../../shared/agent-flow/coordination').AdoptionQuery):import('../../shared/agent-flow/coordination').AdoptionPreview
+  continuationReceipt?(input:import('../../shared/agent-flow/desktop-tasks').FlowAgentRun):import('../../shared/agent-flow/desktop-tasks').FlowAgentReply|null
   inspect?(query: { projectId: string; nodeId: string }): import('../../shared/agent-flow/desktop-tasks').FlowAgentView | null
   pause(query: { projectId: string; nodeId: string }): unknown
   stop(query: { projectId: string; nodeId: string }): unknown

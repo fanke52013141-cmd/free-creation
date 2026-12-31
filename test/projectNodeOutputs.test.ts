@@ -5,6 +5,7 @@
 // 与卡片内手动触发共用。固化每种节点在各种持久化状态下产出哪些端口、什么类型，
 // 防止输出投影与端口契约脱节。
 import { describe, it, expect, beforeAll } from 'vitest'
+import { changeChatOutput, parseChat, serializeChat } from '../src/shared/engine/chat-data'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import {
   appendMediaResult,
@@ -501,7 +502,10 @@ describe('projectNodeOutputs · 对话节点（取最后一条助手回复）', 
     }
     for (const [text, expected] of [
       [JSON.stringify({ messages }), '已完成'],
-      [JSON.stringify({ messages, delivery }), delivery.content]
+      [JSON.stringify({ messages, delivery }), '已完成'],
+      [serializeChat(changeChatOutput(parseChat(JSON.stringify({
+        messages: [{role:'assistant',content:delivery.content}, ...messages]
+      })), { action: 'chat.output.freeze', sessionId:'legacy-current', index:0, expectedUpdatedAt:0, expectedVersion:null })!), delivery.content]
     ]) {
       expect(projectNodeOutputs(shape('chat', { text }))).toEqual({
         'out-text': { kind: 'text', text: expected },
@@ -524,7 +528,10 @@ describe('projectNodeOutputs · 对话节点（取最后一条助手回复）', 
         projectNodeOutputs(shape('chat', { text: JSON.stringify(record) }, meta))
       expect(out({ messages: [partial] })).toEqual({})
       expect(out({ messages: [done, partial] })['out-text']).toMatchObject({ text: '已完成二' })
-      expect(out({ messages: [done, partial], delivery })).toEqual({
+      expect(out({ messages: [done, partial], delivery })['out-text']).toMatchObject({ text: '已完成二' })
+      const frozen = changeChatOutput(parseChat(JSON.stringify({messages:[{role:'assistant',content:delivery.content},done,partial]})),
+        {action:'chat.output.freeze',sessionId:'legacy-current',index:0,expectedUpdatedAt:0,expectedVersion:null})!
+      expect(out(frozen)).toEqual({
         'out-text': { kind: 'text', text: '固定一' },
         'out-markdown': { kind: 'markdown', text: '固定一' }
       })

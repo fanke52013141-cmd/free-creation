@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { createCanvas, GifEncoder } from '@napi-rs/canvas'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { resolveFfmpegBinary, resolveFfprobeBinary } from '../src/main/media/ffmpeg-runner'
 import { basename, join, resolve } from 'node:path'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -72,6 +73,7 @@ const base = {
   modelId: 'vidu-image-3.2_image_2_6_fast',
   generation: { nodeId: 'image' }
 }
+const realFetch = globalThis.fetch.bind(globalThis)
 const png = createCanvas(32, 32).toBuffer('image/png')
 const pngUrl = 'data:image/png;base64,' + png.toString('base64')
 const useDreamina = (): void => {
@@ -195,6 +197,107 @@ describe('CLI generation: public gateway, SQLite receipts, raster validation and
     expect(viduImage).toHaveBeenCalledTimes(2)
     expect(JSON.stringify(f.db.prepare('SELECT input FROM tasks').all())).not.toContain('private-')
   })
+  it.each(['vidu','dreamina'] as const)('original-only recovery never invokes a new %s submission',async(driver)=>{
+    if(driver==='dreamina')useDreamina()
+    const input=driver==='dreamina'?{...base,modelId:'5.0Pro'}:base
+    const read={...input,generation:{...input.generation,recoveryOnly:true as const}}
+    await expect(generateImageToAsset(read)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    expect(viduImage).not.toHaveBeenCalled()
+    expect(dreamImage).not.toHaveBeenCalled()
+    let submits=0
+    const invoke=async(accepted:(task:string)=>void|Promise<void>,original:string|undefined,beforeSend:()=>void|Promise<void>)=>{
+      if(!original){
+        await beforeSend()
+        submits++
+        await accepted('accepted-only')
+        throw new Error('download unavailable')
+      }
+      expect(original).toBe('accepted-only')
+      return pngUrl
+    }
+    viduImage.mockImplementation(async(_p,_args,_signal,accepted,original,beforeSend)=>invoke(accepted!,original,beforeSend!))
+    dreamImage.mockImplementation(async(_args,_signal,accepted,original,beforeSend)=>invoke(accepted!,original,beforeSend!))
+    await expect(generateImageToAsset(input)).rejects.toMatchObject({code:'TASK_RECOVERABLE'})
+    expect((await generateImageToAsset(read)).generationRecovered).toBe(true)
+    expect(submits).toBe(1)
+    await expect(generateImageToAsset(read)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    expect(viduImage.mock.calls.length+dreamImage.mock.calls.length).toBe(2)
+  })
+  it('two-image original-only recovery uses two POSTs total, exact disk SQLite reopen, and two real PNG files over loopback HTTP', async () => {
+    const dbPath = join(f.dir, 'isolated-batch.db')
+    await f.db.backup(dbPath)
+    f.db.close()
+    f.db = new Database(dbPath)
+    const pngTwo = createCanvas(16, 16).toBuffer('image/png')
+    const trace: string[] = []
+    let posts = 0
+    let resumed = false
+    const server = createServer((req, res) => {
+      const call = req.method + ' ' + req.url
+      trace.push(call)
+      res.setHeader('Content-Type', 'application/json')
+      if (call === 'POST /v1/images/generations') {
+        res.end(JSON.stringify({ task_id: 'original-' + ++posts, status: 'queued' }))
+      } else if (call === 'GET /v1/images/generations/original-2' && !resumed) {
+        res.statusCode = 503
+        res.end('{}')
+      } else if (/^GET \/v1\/images\/generations\/original-[12]$/.test(call)) {
+        const first = call.endsWith('1')
+        res.end(JSON.stringify({
+          task_id: first ? 'original-1' : 'original-2', status: 'completed',
+          data: [{ id: 'image-object', url: first ? pngUrl : 'data:image/png;base64,' + pngTwo.toString('base64') }]
+        }))
+      } else { res.statusCode = 400; res.end('{}') }
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('LOOPBACK_UNAVAILABLE')
+      const origin = 'http://127.0.0.1:' + address.port
+      vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+        if (new URL(url).origin !== origin) throw new Error('Non-fixture origin rejected')
+        return realFetch(url, init)
+      })
+      f.provider = { ...f.provider, specId:'toapis', baseURL:origin + '/v1',
+        models:[{id:'gpt-image-2-vip',modality:'image',operations:['image.generate']}] }
+      const run = (index:number) => generateImageToAsset({
+        ...base, modelId:'gpt-image-2-vip', generation:{
+          nodeId:'batch-node', count:2, index, ...(resumed ? {recoveryOnly:true as const} : {}),
+          iteration:{loopId:'fixture-loop',itemId:'one',itemRunId:resumed ? 'restored' : 'initial'}
+        }
+      })
+      const first = await run(0)
+      await expect(run(1)).rejects.toMatchObject({code:'TASK_RECOVERABLE'})
+      const persisted = f.db.prepare('SELECT status FROM tasks ORDER BY id').all()
+      expect(persisted).toEqual([{status:'success'},{status:'running'}])
+      f.db.close()
+      f.db = new Database(dbPath)
+      expect(f.db.prepare('SELECT status FROM tasks ORDER BY id').all()).toEqual(persisted)
+      resumed = true
+      const cached = await run(0)
+      expect(cached).toMatchObject({id:first.id, path:first.path, generationRecovered:true})
+      const recovered = await run(1)
+      expect(recovered.id).not.toBe(first.id)
+      expect(recovered.generationRecovered).toBe(true)
+      for (const [asset, bytes] of [[cached,png],[recovered,pngTwo]] as const) {
+        expect(asset.path).toMatch(/^projects\/p\/media\/[^/]+\.png$/)
+        const stored = readFileSync(join(f.dir,asset.path))
+        expect(stored.equals(bytes)).toBe(true)
+        expect((await verifiedImage(stored)).mime).toBe('image/png')
+      }
+      expect(f.db.prepare('SELECT count(*) AS n FROM media').get()).toEqual({n:2})
+      expect(f.db.prepare('SELECT count(*) AS n FROM tasks').get()).toEqual({n:0})
+      expect(trace).toEqual(['POST /v1/images/generations','GET /v1/images/generations/original-1',
+        'POST /v1/images/generations','GET /v1/images/generations/original-2','GET /v1/images/generations/original-2'])
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  }, 30_000)
+
   it('blocks unknown receipt replay; preflight does not insert a receipt', async () => {
     viduImage.mockImplementationOnce(
       async (_p, _args, _signal, _accepted, _original, beforeSend) => {

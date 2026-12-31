@@ -134,6 +134,7 @@ const CANVAS_ACTIONS = [
   ['canvas.media.drop-import', '拖放本机文件导入素材并建节点'],
   ['canvas.chat.send', '对话侧栏发送消息'],
   ['canvas.chat.cancel', '对话流式取消'],
+  ['canvas.chat.output-policy', '对话设置 / 下游输出：固定已有回复或恢复自动'],
   ['canvas.chat.edit-message', '对话消息编辑/重新生成'],
   ['canvas.chat.attachments', '对话附件上传/引用'],
   ['canvas.chat.image-gen', '对话内生图意图与图片附件'],

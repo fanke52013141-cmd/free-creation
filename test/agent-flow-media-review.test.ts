@@ -203,7 +203,7 @@ function fixture(mode: ReviewMode) {
   const publish = (decision: unknown): void => {
     reviewShape.props.exec = 'success'
     reviewShape.meta.nodeResult = JSON.stringify(decision)
-    reviewShape.meta.nodeRun = { status: 'success', runId: 'review-run', startedAt: 0, inputs: [] }
+    reviewShape.meta.nodeRun = { status: 'success', runId: 'review-run', startedAt: 0, inputs: {} }
   }
   const setReviewExec = (exec: string): void => {
     reviewShape.props.exec = exec

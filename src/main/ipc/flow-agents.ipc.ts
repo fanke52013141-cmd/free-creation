@@ -1,3 +1,12 @@
+import {createFlowPlanHost} from '../agent-flow/flow-plan-host'
+import { registerFlowMethodGui } from './flow-method-gui.ipc'
+import { MethodPackageHost } from '../agent-flow/method-package-host'
+import { assertTargetModels,validTargetBinding } from '../agent-flow/method-target-policy'
+import {MethodSelectionSchema,type MethodSelection} from '../../shared/agent-flow/method-contracts'
+import { revisionProjectionMatches } from '../../shared/agent-flow/stage-revision-projection'
+import { runWithRootReadback } from '../agent-flow/external-root-projection'
+import { z } from 'zod'
+import { AdoptionQuerySchema } from '../../shared/agent-flow/coordination'
 import { admitAgentModel } from '../agent-flow/admitted-model'
 import { graphCanvasVersion } from '../agent-flow/graph-canvas-version'
 import type { BrowserWindow } from 'electron'
@@ -18,7 +27,7 @@ import { FlowAgentDesktopHost } from '../agent-flow/desktop-host'
 import { publishFlowAgentAccessPort } from '../agent-access/flow-bridge'
 import type { FlowCommandDesktop } from './flow-commands.ipc'
 import { getDb } from '../store/db'
-import { hasSavedProjectSnapshot, openProject, projectJsonPath } from '../store/projects.repo'
+import { hasSavedProjectSnapshot, openProject, projectJsonPath, readStageRevisionProject } from '../store/projects.repo'
 import { statSync } from 'node:fs'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import {
@@ -58,6 +67,8 @@ import { providerNetworkFetch } from '../gateway/glm-request'
 import { registerPiCapabilityIpc } from './pi-capabilities.ipc'
 import { registerFlowPiSkillsIpc } from './flow-pi-skills.ipc'
 import { registerSkillLibraryIpc } from './skill-library.ipc'
+
+import {registerStageWorkspacesIpc} from './stage-workspaces.ipc'
 
 export function registerFlowAgentsIpc(
   window: () => BrowserWindow | null,
@@ -219,9 +230,15 @@ export function registerFlowAgentsIpc(
   }
   const host = new FlowAgentDesktopHost(getDb(), openProject, desktop, resolveModel)
   const builder = new FlowBuilderHost(getDb(), openProject, desktop.isActive, resolveModel)
+  const suggestPlan = createFlowPlanHost(builder,catalog,desktop.isActive)
+  const methods = new MethodPackageHost(getDb(),{
+    readProject:(id)=>readStageRevisionProject(id), isActive:isSavedActiveProject, builder,
+    admitTargetBinding:(_projectId,slot,value)=>validTargetBinding(slot,value),
+    assertTargetGraph:(_projectId,graph)=>assertTargetModels(catalog,graph)
+  })
+  registerFlowMethodGui(window,methods,catalog,getDb())
   const review = new FlowReviewHost(getDb(), openProject, desktop.isActive, resolveModel)
-  host.setCoordinator(
-    new FlowCoordinatorHost(
+  const coordinator = new FlowCoordinatorHost(
       getDb(),
       openProject,
       desktop.isActive,
@@ -244,19 +261,34 @@ export function registerFlowAgentsIpc(
             const stat = statSync(snapshotPath)
             statKey = `${stat.ino}|${stat.size}|${stat.mtimeMs}`
           } catch {
-            /* Missing main file still falls back to .bak inside openProject. */
+            /* Ordinary publications may recover; D4 requires a committed primary. */
           }
           if (statKey === undefined || statKey !== lastStatKey) {
             lastStatKey = statKey
-            const file = openProject(grant.projectId)
+            const file = grant.stageRevision
+              ? readStageRevisionProject(grant.projectId)
+              : openProject(grant.projectId)
+            // A writer can finish its SQLite commit or remove its journal without changing
+            // the primary's stat key. Recheck an unresolved D4 primary on the next poll.
+            if (grant.stageRevision && !file) lastStatKey = undefined
             const shape = (
               file?.tldrawSnapshot as {
                 store?: Record<string, { meta?: { agentTask?: string; nodeResult?: string } }>
               }
             )?.store?.[grant.nodeId]
             try {
-              const task = JSON.parse(shape?.meta?.agentTask ?? '{}')
-              const result = JSON.parse(shape?.meta?.nodeResult ?? '{}')
+              if (grant.stageRevision) {
+                // A revision may advance only after the actual saved result matches the
+                // immutable CAS proof. Never fall through to the old taskId-only ack.
+                const meta = shape?.meta as Record<string, unknown> | undefined
+                if (
+                  file &&
+                  meta &&
+                  revisionProjectionMatches(meta, grant.taskId, grant.stageRevision.newRefs, grant.stageRevision.newOutputs)
+                ) return
+              } else {
+                const task = JSON.parse(shape?.meta?.agentTask ?? '{}')
+                const result = JSON.parse(shape?.meta?.nodeResult ?? '{}')
               if (grant.kind === 'review') {
                 const record =
                   new FlowReviewStore(getDb()).forRequest(grant.projectId, grant.taskId) ??
@@ -285,6 +317,7 @@ export function registerFlowAgentsIpc(
                   (task.state === 'completed' && result.taskId === grant.taskId))
               )
                 return
+              }
             } catch {
               /* Wait only for the saved public projection. */
             }
@@ -297,14 +330,15 @@ export function registerFlowAgentsIpc(
       async (projectId, stateNodeId, event, expectedRevision, eventId, phaseProjection) => {
         sendStateProjection?.({ projectId, stateNodeId, event, expectedRevision, eventId, phaseProjection })
       }
-    )
   )
+  host.setCoordinator(coordinator)
+  registerStageWorkspacesIpc(window,isSavedActiveProject,coordinator, desktop.attachmentEpoch)
   // An in-flight model check is not a host run and cannot stop a different owner.
   const preflightAdmissions = new Map<string, { cancelled: boolean }>()
   const preflightKey = (projectId: string, nodeId: string, requestId: string): string =>
     JSON.stringify([projectId, nodeId, requestId])
   for (const phase of [
-    'run',
+    'run','adoptionPreview','adoptionReceipt',
     'build',
     'review',
     'inspect',
@@ -318,12 +352,20 @@ export function registerFlowAgentsIpc(
     'stageReworkPreview'
   ] as const) {
     ipcMain.handle(IPC.flowAgents[phase], async (event, raw): Promise<IpcEnvelope<unknown>> => {
+      // Keep the base run DTO closed. Only this trusted desktop channel may
+      // carry a method pin; it never becomes a human-approval field or a new tool.
+      let methodVersion:unknown
+      if(phase==='run' && raw && typeof raw==='object' && Object.hasOwn(raw,'methodVersion')){
+        const {methodVersion:pin,...request}=raw
+        methodVersion=pin
+        raw=request
+      }
       const context = { traceId: newTraceId(), spanId: newSpanId() }
       const stop = phase === 'stop' ? FlowAgentStopSchema.safeParse(raw) : null
       const dispatch = phase === 'pause' ? FlowDispatchControlSchema.safeParse(raw) : null
       const query = stop ?? dispatch ?? FlowAgentQuerySchema.safeParse(
         [
-          'run',
+          'run','adoptionPreview','adoptionReceipt',
           'cooperate',
           'build',
           'review',
@@ -375,8 +417,15 @@ export function registerFlowAgentsIpc(
         if (preflight) preflight.cancelled = true
         if (phase === 'run') {
           const run = FlowAgentRunSchema.safeParse(raw)
-          if (run.success && run.data.runOrigin)
+          if (!run.success || run.data.runOrigin || run.data.receiptActorScope ||
+            (methodVersion!==undefined && (!MethodSelectionSchema.safeParse(methodVersion).success ||
+             run.data.action!=='start'|| run.data.humanConfirmed || run.data.contextMaterial)))
             throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'validation')
+          const history=run.success&&run.data.action==='continue'?host.continuationReceipt(run.data):null
+          if(history){
+            emitGatewayEvent('agent.desktop.completed','画布 Agent 历史回执已读取',context,{status:'success',attributes:{phase,action}})
+            return {ok:true,data:history}
+          }
           if (run.success && ['start', 'continue'].includes(run.data.action)) {
             const key = preflightKey(run.data.projectId, run.data.nodeId, run.data.requestId)
             if (preflightAdmissions.has(key))
@@ -405,7 +454,11 @@ export function registerFlowAgentsIpc(
             await assertReviewToolCalling(request.data.projectId, request.data.nodeId)
         }
         const data =
-          phase === 'stageRework'
+          phase === 'adoptionPreview'
+            ? host.previewAdoption(parseAdoptionPreview(raw))
+            : phase === 'adoptionReceipt'
+              ? host.continuationReceipt(parseAdoptionReceipt(raw,context))
+              : phase === 'stageRework'
             ? host.reworkStage(query.data, String((raw as { stageKey?: unknown }).stageKey ?? ''))
             : phase === 'stageReworkPreview'
               ? host.previewStageRework(
@@ -423,14 +476,7 @@ export function registerFlowAgentsIpc(
                 : phase === 'build'
                   ? await builder.handle(raw)
                   : phase === 'run'
-                    ? // P0-2/P0-3：这条通道只对可信渲染器开放（上方已校验 sender/主框架），
-                      // 因此 continue 可以标记为"人在 GUI 上亲自确认"，不需要再次弹确认框。
-                      await host.run(
-                        (raw as { action?: unknown }).action === 'continue' &&
-                        (raw as { dispatchResume?: unknown }).dispatchResume !== true
-                          ? { ...(raw as Record<string, unknown>), humanConfirmed: 'gui' }
-                          : raw
-                      )
+                    ? (methodVersion===undefined ? await host.run(raw) : await coordinator.runMethodOnCanvas(raw,methodVersion))
                     : phase === 'cooperate'
                       ? await host.cooperate(raw)
                       : phase === 'collaboration'
@@ -489,11 +535,12 @@ export function registerFlowAgentsIpc(
       }
     })
   }
+  const planCleanup = new Map<string, {lease:string; cleanup:() => void}>()
   // P5：外部 FlowGraph 建图预览（list/preview/authorize/confirm/discard）。与外部 op
   // 同一 FlowBuilderHost 实例（source=graph）；落画布 authorize/confirm 走渲染器权威。
   ipcMain.handle(IPC.flowAgents.graph, async (event, raw): Promise<IpcEnvelope<unknown>> => {
     const context = { traceId: newTraceId(), spanId: newSpanId() }
-    const input = (raw ?? {}) as { action?: unknown; projectId?: unknown; buildId?: unknown; expectedRevision?: unknown }
+    const input = (raw ?? {}) as { action?: unknown; projectId?: unknown; buildId?: unknown; expectedRevision?: unknown; lease?: unknown; plan?: {projectId?:unknown} }
     const action = typeof input.action === 'string' ? input.action : ''
     const projectId = typeof input.projectId === 'string' ? input.projectId : ''
     if (projectId) Object.assign(context, { projectId })
@@ -514,7 +561,10 @@ export function registerFlowAgentsIpc(
       if (!projectId) throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'validation')
       const buildId = typeof input.buildId === 'string' ? input.buildId : ''
       let data: unknown
-      if (action === 'list')
+      if (action === 'suggest-plan') {
+        if (input.plan?.projectId!==projectId) throw new AgentRuntimeError('AGENT_INPUT_INVALID','validation')
+        data=await suggestPlan(input.plan,'desktop')
+      } else if (action === 'list')
         data = [...builder.listGraphPreviews(projectId), ...listGraphPatchPreviews(getDb(), projectId)]
       else if (action === 'preview')
         data = await builder.previewGraph({ projectId, ...(buildId ? { buildId } : {}) })
@@ -526,6 +576,30 @@ export function registerFlowAgentsIpc(
         data = builder.publishCanvasGraph({ projectId, buildId, expectedRevision: input.expectedRevision })
       }
       else if (action === 'restore-verify') data = builder.verifyRestoredGraph({ projectId, buildId })
+      else if (action === 'plan-claim' || action === 'plan-release') {
+        const lease = input.lease
+        if (typeof lease !== 'string' || !/^[0-9a-f-]{36}$/u.test(lease))
+          throw new AgentRuntimeError('AGENT_INPUT_INVALID','validation')
+        if (action === 'plan-release') {
+          const old = planCleanup.get(buildId)
+          if (old?.lease === lease) old.cleanup()
+          data = null
+        } else {
+          data = builder.claimPlanApply(projectId,buildId,lease)
+          const sender = event.sender
+          const cleanup = () => {
+            builder.releasePlanClaim(buildId,lease)
+            sender.removeListener('destroyed',cleanup)
+            sender.removeListener('render-process-gone',cleanup)
+            sender.removeListener('did-navigate',cleanup)
+            if (planCleanup.get(buildId)?.lease === lease) planCleanup.delete(buildId)
+          }
+          planCleanup.set(buildId,{lease,cleanup})
+          sender.once('destroyed',cleanup)
+          sender.once('render-process-gone',cleanup)
+          sender.once('did-navigate',cleanup)
+        }
+      }
       else if (action === 'authorize') data = await builder.authorizeGraph({ projectId, buildId })
       else if (action === 'confirm') data = await builder.confirmGraph({ projectId, buildId })
       else if (action === 'prepare-patch') {
@@ -663,16 +737,38 @@ export function registerFlowAgentsIpc(
     const nodeId = String(raw.nodeId ?? '')
     if (!projectId || !nodeId) throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'validation')
     const file = openProject(projectId)
+    const store = new CoordinationStore(getDb())
+    const strictRefreshFile = store.latest(projectId,nodeId)?.stageRefresh?.state==='awaiting_human'
+      && desktop.isActive(projectId) ? readStageRevisionProject(projectId) : null
     return {
       projectId,
-      overview: new CoordinationStore(getDb()).overview(projectId, nodeId, file),
+      overview: store.overview(projectId, nodeId, file, strictRefreshFile),
       ...(file ? { canvasVersion: graphCanvasVersion(getDb(), file, nodeId) } : {})
     }
   })
   // F8：把**同一个**宿主实例以窄接口发布给本地外部接入（CLI/MCP）。
   // 外部 run/pause/stop/build/review 一律经由它调用；另建实例会出现两个权威并互相覆盖事实。
+  const runWithPublication = (raw:unknown,method?:MethodSelection) => runWithRootReadback(FlowAgentRunSchema.parse(raw), {
+      run: (query) => method ? coordinator.runMethodOnCanvas(query,method) : host.run(query), inspect: (query) => host.inspect(query),
+      active: (id) => desktop.isActive(id), file: method ? readStageRevisionProject : openProject,
+      revisionStamp: (id) => {
+        try { const s = statSync(projectJsonPath(id)); return [s.ino, s.size, s.mtimeMs].join('|') }
+        catch { return undefined }
+      },
+      send: (grant) => {
+        const active = window()
+        if (!active || active.isDestroyed()) throw new AgentRuntimeError('FLOW_PUBLICATION_UNCONFIRMED','publication')
+        active.webContents.send(IPC.flowAgents.publication, grant)
+      }
+    })
   publishFlowAgentAccessPort({
-    run: (raw) => host.run(raw),
+    suggestPlan,
+    run: (raw)=>runWithPublication(raw),
+    runMethod:(raw,selector)=>runWithPublication(raw,selector),
+    exportMethod:(raw)=>methods.exportVersion(raw),
+    importMethodPreview:(raw)=>methods.importPreview(raw),
+    previewAdoption:(query)=>host.previewAdoption(query),
+    continuationReceipt:(input)=>host.continuationReceipt(input),
     inspect: (query) => host.inspect(query),
     pause: (query) => host.pause(query),
     stop: (query) => host.stop(query),
@@ -699,4 +795,16 @@ export function registerFlowAgentsIpc(
     listGraphPreviews: (projectId) => builder.listGraphPreviews(projectId)
   })
   return host
+}
+
+function parseAdoptionReceipt(raw:unknown,context:{traceId:string;spanId:string}):import('../../shared/agent-flow/desktop-tasks').FlowAgentRun {
+  const input=AdoptionQuerySchema.extend({eventId:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/)}).strict().safeParse(raw)
+  if(!input.success)throw new AgentRuntimeError('AGENT_INPUT_INVALID','validation')
+  return {...input.data,...context,requestId:input.data.eventId,action:'continue'}
+}
+
+function parseAdoptionPreview(raw:unknown):import('../../shared/agent-flow/coordination').AdoptionQuery {
+  const parsed=AdoptionQuerySchema.safeParse(raw)
+  if(!parsed.success)throw new AgentRuntimeError('AGENT_INPUT_INVALID','validation')
+  return parsed.data
 }

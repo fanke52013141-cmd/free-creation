@@ -21,7 +21,8 @@ const assert = require('node:assert/strict')
         tags: [], collectionIds: [], folderIds: [], updatedAt: 100
       }))
       window.__coverRequests = []
-      window.api.listLibraryCategories = async () => ({ ok: true, data: [] })
+      window.api.listLibraryCategories = async () => ({ ok: true, data:
+        ['电影参考', '平面海报', '手绘风格库'].map((name, i) => ({ id: 'cat' + i, name })) })
       window.api.searchLibrary = async () => ({ ok: true, data: { items: resources, nextCursor: null } })
       window.api.getLibraryResource = async ({ resourceId, revisionId }) => {
         window.__coverRequests.push(revisionId || 'latest')
@@ -33,6 +34,19 @@ const assert = require('node:assert/strict')
     })
     await page.getByRole('button', { name: '打开资产管理', exact: true }).click()
     await page.locator('.assets-panel').getByRole('button', { name: '资源库', exact: true }).click()
+    const pixels = async (element, points) => {
+      const shot = (await element.screenshot()).toString('base64')
+      return page.evaluate(async ({ shot, points }) => {
+        const image = new Image()
+        image.src = 'data:image/png;base64,' + shot
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width; canvas.height = image.height
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(image, 0, 0)
+        return points.map(([x, y]) => Array.from(ctx.getImageData(Math.floor(x * image.width), Math.floor(y * image.height), 1, 1).data).slice(0, 3))
+      }, { shot, points })
+    }
     const compact = page.locator('.library-card-cover-compact').first()
     await compact.locator('img').waitFor()
     await compact.locator('img').evaluate((img) => img.decode())
@@ -44,39 +58,67 @@ const assert = require('node:assert/strict')
     assert.ok(Math.abs(compactGeometry.boxWidth / compactGeometry.boxHeight - 16 / 9) < 0.02, `侧栏封面保持 16:9: ${JSON.stringify(compactGeometry)}`)
     assert.ok(Math.abs(compactGeometry.imgWidth / compactGeometry.imgHeight - 9 / 16) < 0.01, '侧栏完整显示竖图')
     assert.ok(Math.abs(compactGeometry.imgHeight - compactGeometry.boxHeight) < 1, '竖图适应封面高度')
+    // White margins and transparent-image checkerboard remain part of the
+    // compact picker contract. Sample *inside* the rendered source separately.
+    for (let i = 0; i < 2; i++) {
+      const thumb = page.locator('.library-card-cover-compact').nth(i)
+      await thumb.locator('img').evaluate(img => img.decode())
+      const points = await thumb.evaluate(el => {
+        const box = el.getBoundingClientRect(), img = el.querySelector('img').getBoundingClientRect()
+        return [[3 / box.width, 0.5], [(img.left - box.left + 3) / box.width, (img.top - box.top + 3) / box.height],
+          [(img.left - box.left + 11) / box.width, (img.top - box.top + 3) / box.height]]
+      })
+      const [side, a, b] = await pixels(thumb, points)
+      assert.deepEqual(side, [255, 255, 255], '侧栏竖图两侧留白为白色')
+      if (i === 0) assert.deepEqual(a, b, '不透明白底不出现棋盘纹')
+      else assert.notDeepEqual(a, b, '只有透明像素露出棋盘纹')
+    }
     await page.evaluate(async () => { (await import('/src/stores/app.ts')).useAppStore.getState().setHome() })
     await page.getByRole('button', { name: '资源库', exact: true }).click()
     const covers = page.locator('.library-resource-cover')
     await covers.first().locator('img').waitFor()
     await page.locator('.library-resource-cover img').evaluateAll(async (images) => Promise.all(images.map((image) => image.decode())))
+    // The mixed gallery is an art wall (40749597): portraits span two grid rows;
+    // the sidebar stays 16:9. object-fit paints inside the <img> box, so test
+    // actual pixels rather than using that box as a proxy for the painted image.
     for (let i = 0; i < 3; i++) {
-      const geometry = await covers.nth(i).evaluate((cover) => {
-        const box = cover.getBoundingClientRect()
-        const img = cover.querySelector('img').getBoundingClientRect()
-        return { width: box.width, height: box.height, imgWidth: img.width, imgHeight: img.height,
-          x: img.left - box.left, y: img.top - box.top }
+      const cover = covers.nth(i)
+      const layout = await cover.evaluate((el) => {
+        const image = el.querySelector('img')
+        const ambient = el.querySelector('.library-cover-ambient')
+        const shell = el.closest('.library-resource-card-shell')
+        const imgBox = image.getBoundingClientRect(), box = el.getBoundingClientRect()
+        return {
+          ratio: image.naturalWidth / image.naturalHeight, shape: el.dataset.mediaShape,
+          fit: getComputedStyle(image).objectFit, position: getComputedStyle(image).objectPosition,
+          span: getComputedStyle(shell).gridRowStart, frame: [box.width, box.height],
+          bounds: [Math.abs(imgBox.width - box.width), Math.abs(imgBox.height - box.height)],
+          sameSource: ambient.style.backgroundImage.includes(image.getAttribute('src')),
+          blur: getComputedStyle(ambient).filter
+        }
       })
-      assert.ok(Math.abs(geometry.width / geometry.height - 16 / 9) < 0.01)
-      assert.ok(Math.abs(geometry.imgWidth / geometry.imgHeight - (i === 2 ? 300 / 90 : 9 / 16)) < 0.01)
-      assert.ok(Math.abs(geometry.x + geometry.imgWidth / 2 - geometry.width / 2) < 1)
-      assert.ok(Math.abs(geometry.y + geometry.imgHeight / 2 - geometry.height / 2) < 1)
-      if (i < 2) {
-        const screenshot = (await covers.nth(i).screenshot()).toString('base64')
-        const colors = await page.evaluate(async ({ screenshot, x, y }) => {
-          const image = new Image()
-          image.src = `data:image/png;base64,${screenshot}`
-          await image.decode()
-          const canvas = document.createElement('canvas')
-          canvas.width = image.width; canvas.height = image.height
-          const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
-          const pixel = (px, py) => [...context.getImageData(px, py, 1, 1).data].slice(0, 3)
-          return [pixel(10, 10), pixel(Math.ceil(x) + 3, Math.ceil(y) + 3), pixel(Math.ceil(x) + 11, Math.ceil(y) + 3)]
-        }, { screenshot, x: geometry.x, y: geometry.y })
-        assert.deepEqual(colors[0], [255, 255, 255], '竖图两侧留白为白色')
-        if (i === 0) assert.deepEqual(colors[1], colors[2], '不透明白底保持白色')
-        else assert.notDeepEqual(colors[1], colors[2], '透明区域显示棋盘格')
-      }
+      assert.equal(layout.shape, i < 2 ? 'portrait' : 'landscape')
+      assert.equal(layout.span, i < 2 ? 'span 2' : 'span 1')
+      assert.ok(Math.abs(layout.ratio - (i < 2 ? 9 / 16 : 300 / 90)) < 0.01)
+      assert.equal(layout.fit, 'contain')
+      assert.equal(layout.position, '50% 50%')
+      assert.ok(layout.bounds.every(n => n < 1), JSON.stringify(layout))
+      assert.equal(layout.sameSource, true, '留边必须取同一张图')
+      assert.match(layout.blur, /blur\([1-9]/)
+      const [center, matte] = await pixels(cover, [[0.5, 0.5], i < 2 ? [0.02, 0.5] : [0.5, 0.02]])
+      assert.deepEqual(center, i < 2 ? [255, 0, 0] : [0, 0, 255], '原始封面中心像素不能被氛围滤镜染色')
+      assert.ok(Math.max(...matte) < 180, '留边使用较暗氛围底，不是纯白填充：' + matte)
     }
+    // Use the real category controls; a narrow original is contained in the
+    // movie/poster frames, while the separate square gallery uses square tiles.
+    for (const [name, mode, ratio] of [['电影参考', 'still', 16/9], ['平面海报', 'poster', 3/4], ['手绘风格库', 'swatch', 1]]) {
+      await page.getByRole('button', { name, exact: true }).click()
+      const cover = page.locator('.library-resource-grid.layout-' + mode + ' .library-resource-cover').first()
+      await cover.locator('img').evaluate(img => img.decode())
+      const box = await cover.boundingBox()
+      assert.ok(Math.abs(box.width / box.height - ratio) < 0.01, name + ' 分类画框：' + JSON.stringify(box))
+    }
+    await page.getByRole('button', { name: '全部', exact: true }).click()
     await page.getByRole('button', { name: '白底竖图', exact: true }).click()
     const detail = page.getByRole('dialog', { name: '资源详情' })
     await detail.getByRole('group', { name: '资源版本历史' }).waitFor()
@@ -86,7 +128,7 @@ const assert = require('node:assert/strict')
     await detail.locator('.library-version-entry').nth(1).click()
     await page.waitForFunction(() => document.querySelector('.library-version-entry.selected strong')?.textContent === '1.0')
     assert.deepEqual(await page.evaluate(() => window.__coverRequests), ['v2', 'v1'])
-    await detail.getByRole('button', { name: '关闭' }).click()
+    await detail.getByRole('button', { name: '关闭详情', exact: true }).click()
     await page.evaluate(() => {
       window.__exportedIds = []
       window.__deletedIds = []
@@ -131,7 +173,8 @@ const assert = require('node:assert/strict')
         return result
       }
     })
-    await page.getByRole('textbox', { name: '搜索资源' }).fill('长列表')
+    await page.getByRole('button', { name: '搜索资源', exact: true }).click()
+    await page.getByRole('textbox', { name: '搜索资源', exact: true }).fill('长列表')
     await page.locator('.library-resource-card').nth(29).waitFor({ state: 'attached' })
     const grid = page.locator('.library-resource-browser')
     const scrollbar = await grid.evaluate((element) => ({
@@ -139,14 +182,17 @@ const assert = require('node:assert/strict')
       overflow: element.scrollHeight > element.clientHeight,
       hidden: getComputedStyle(element, '::-webkit-scrollbar').display === 'none'
     }))
-    assert.ok(scrollbar.overflow && scrollbar.gutter > 0 && !scrollbar.hidden, JSON.stringify(scrollbar))
-    const box = await grid.boundingBox()
-    const thumbX = box.x + box.width - scrollbar.gutter / 2
-    await page.mouse.move(thumbX, box.y + 50)
-    await page.mouse.down()
-    await page.mouse.move(thumbX, box.y + box.height / 2, { steps: 8 })
-    await page.mouse.up()
-    assert.ok(await grid.evaluate((element) => element.scrollTop > 0), '可拖动滚动条快速浏览')
+    assert.ok(scrollbar.overflow && scrollbar.gutter === 0 && scrollbar.hidden, JSON.stringify(scrollbar))
+    await grid.hover()
+    await page.mouse.wheel(0, 650)
+    await page.waitForFunction(() => document.querySelector('.library-resource-browser').scrollTop > 0)
+    // Focus a real card, not an artificial tab stop. End/Home must navigate
+    // the resource list even though the native scrollbar is not painted.
+    await grid.locator('.library-resource-card').first().focus()
+    await page.keyboard.press('End')
+    await page.waitForFunction(() => { const el = document.querySelector('.library-resource-browser'); return el.scrollTop + el.clientHeight >= el.scrollHeight - 1 })
+    await page.keyboard.press('Home')
+    await page.waitForFunction(() => document.querySelector('.library-resource-browser').scrollTop <= 1)
     console.log('PASS library covers, version history, batch selection/export/delete and scrollbar')
   } finally { await browser.close() }
 })().catch((error) => { console.error(error); process.exitCode = 1 })
