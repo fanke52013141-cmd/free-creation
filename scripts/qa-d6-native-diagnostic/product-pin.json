@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "commit": "d30b80d3e10547e8ac4387e2b03f9a4c601c2de1",
+  "tree": "b6e5dfd18a9050ea1cf45559a02c8eb6042685c5",
+  "blobs": {
+    "scripts/qa-d6-smoke.cjs": "ce437897e5ec50cfe8c622df42304caf3d0032d6",
+    "scripts/acceptance/agent-flow-plan-host.ts": "07ffeace70309dc82bdd12fc642993ccf4fc607b",
+    "scripts/acceptance/agent-flow-plan-wire.ts": "39528c8221527ab52f0add6337440dba07e39f87",
+    "scripts/acceptance/agent-flow-plan-native.cjs": "2ff1c5dbff04bb5e0434aba98376c1ce71931629",
+    "scripts/acceptance/agent-flow-plan-seed.ts": "bbc9e72ea74fa26916c9059ed6580a5fc770f2c2",
+    "scripts/acceptance/agent-flow-plan-renderer-cas.cjs": "b51c8aff78e704c02a61312cb5c1bd850c980101",
+    "scripts/foundation-v2/windows-ci.ps1": "51a0ac0d9a4ea54de1c188ff235c38bdca8bbd20",
+    ".github/workflows/foundation-v2-windows.yml": "646a49b11fa7be865c3cd9b5184c5643e9d790ab",
+    "pnpm-lock.yaml": "debda60a33e3639ce2ee8bbe9c36aaf8ecfc3379",
+    "scripts/foundation-v2/windows-ci.cjs": "d8891276f2ddf5d437b765012894bd257f02409f",
+    "electron.vite.config.ts": "b390042ca099d7aacd2f36942aca160bc46e1dbb",
+    "scripts/commercial-build-profile.ts": "b83e902101ac6c0fba9ece2e891dc6a436bf096b",
+    "src/shared/edition.ts": "51f91170a8aeb74ffcbad72fd5e01461b7bfc276",
+    "src/main/security/license/boot-policy.ts": "248a27dd41338ee6fc13340ddbb8d731b7e91dc0",
+    "src/main/security/license/license-window.ts": "020b0075604948ddb64b07881d7fc29c1103f1db",
+    "src/renderer/license.html": "b761e68b783723fddfbd6cf7813188bc0f447076",
+    "src/renderer/src/pages/ProjectListPage.tsx": "f39d906341bc4c3e3586aa177e1108389db90edc",
+    "src/main/index.ts": "c89c0cdc9e034d9ab484515334b4d282694a693b",
+    "src/main/agent-flow/builder-host.ts": "65cde42ccc8128c1a26f5d4c3645d2983b3c4304",
+    "src/main/ipc/flow-agents.ipc.ts": "91e343a3f78ba879d6e5540419a45506d62717ab",
+    "src/main/ipc/stage-workspaces.ipc.ts": "038308d01518e4c46fb191bb52e7de1733dc2529",
+    "src/main/store/projects.repo.ts": "4bac2d924a28e6e99569c13beb72aa9e160c72b1",
+    "src/renderer/src/canvas/FlowPlanComposer.tsx": "a211675527d41e8b3ba0c37bd47ae0e78f71b017",
+    "src/renderer/src/canvas/FlowOverviewPanel.tsx": "71eb5cce246d43a4516e31b6b4c948cca2ec93a2",
+    "src/renderer/src/canvas/use-plan-feature.ts": "2c6f0bd9a04b14b8020812dd287d9bac6ee313ae",
+    "package.json": "500b0ff128cf9a18ebfbfe36e48d053ce9556a9d"
+  }
+}
