@@ -81,6 +81,9 @@ export class StageRevisionFacts {
     p: StageWorkspacePrincipal,
     purpose: 'exact' | 'inspect' | 'withdraw' | 'project' = 'exact'
   ): void {
+    // Do not reveal the existence or current graph state of another actor's private ticket.
+    if (p.source !== 'desktop' && r.actor !== JSON.stringify([p.source, p.id]))
+      deny('WORKSPACE_FORBIDDEN')
     // Old permissions only authorize the matching receipt, never the successor draft. A native
     // desktop owner may inspect metadata or sync already-published evidence, but never consume
     // another actor's A decision after its grant was revoked.

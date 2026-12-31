@@ -70,14 +70,20 @@ export async function verifyD4HistoryEntries(o: {
     exportDirectory: join(o.directory, 'history-entry-exports'),
     activeProjectId: () => q.projectId
   })
-  const request = (id: string, input: unknown, key?: string, idActor = actor) =>
+  const request = (
+    id: string,
+    input: unknown,
+    key?: string,
+    idActor = actor,
+    clientId = 'mcp-8888888888888888'
+  ) =>
     service.dispatch(
       {
         apiVersion: 1,
         operationVersion: 1,
         operationId: 'flowStage.revisionHistory.' + id,
         expectedDataStoreId: service.dataStoreId,
-        clientId: 'history-mcp-qa',
+        clientId,
         requestId: randomUUID(),
         input,
         ...(key ? { idempotencyKey: key } : {})
@@ -101,6 +107,14 @@ export async function verifyD4HistoryEntries(o: {
   })
   try {
     const before = queries()
+    // The request envelope must use a real registered MCP session label.
+    // Retain the previous malformed label as an explicit negative.
+    expect(await request('list', listInput, undefined, actor, 'history-mcp-qa')).toMatchObject({
+      status: 'failed',
+      error: { code: 'INVALID_INPUT' }
+    })
+    expect(count).toBe(0)
+    expect(queries()).toBe(before)
     const list = await request('list', listInput)
     expect(list).toMatchObject({
       status: 'completed',

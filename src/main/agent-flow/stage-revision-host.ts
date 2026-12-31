@@ -127,7 +127,7 @@ export class StageRevisionHost {
     const q = StageRevisionInspectInputSchema.parse(raw)
     if ('revisionId' in q) {
       const r = this.store.load(q.projectId, q.revisionId)
-      if (!r) return deny('WORKSPACE_NOT_FOUND')
+      if (!r) return deny(p.source === 'desktop' ? 'WORKSPACE_NOT_FOUND' : 'WORKSPACE_FORBIDDEN')
       this.facts.authorized(r, p, 'inspect')
       return this.store.receipt(r)
     }
@@ -173,7 +173,7 @@ export class StageRevisionHost {
   async apply(raw: unknown, p: StageWorkspacePrincipal): Promise<StageRevisionReceipt> {
     const q = StageRevisionIntentSchema.parse(raw),
       r = this.store.load(q.projectId, q.revisionId)
-    if (!r) return deny('WORKSPACE_NOT_FOUND')
+    if (!r) return deny(p.source === 'desktop' ? 'WORKSPACE_NOT_FOUND' : 'WORKSPACE_FORBIDDEN')
     this.facts.authorized(r, p)
     if (r.phase !== 'previewed') return this.store.receipt(r)
     const key = hash(q)
@@ -273,7 +273,7 @@ export class StageRevisionHost {
     return this.db
       .transaction(() => {
         const r = this.store.load(q.projectId, q.revisionId)
-        if (!r) return deny('WORKSPACE_NOT_FOUND')
+        if (!r) return deny(p.source === 'desktop' ? 'WORKSPACE_NOT_FOUND' : 'WORKSPACE_FORBIDDEN')
         this.facts.authorized(r, p, r.phase === 'decision_saved' ? 'withdraw' : 'exact')
         if (['cancelled', 'withdrawn'].includes(r.phase)) return this.store.receipt(r)
         if (r.phase === 'previewed') {

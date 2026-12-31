@@ -370,6 +370,10 @@ it('actual three entry adapters decline adoption in a preparation-only project, 
     ok: false,
     error: { code: 'FLOW_STAGE_REVISION_UNSUPPORTED' }
   })
+  expect(await gui('inspectAdoption', { projectId: p, revisionId: ticket })).toMatchObject({
+    ok: false,
+    error: { code: 'WORKSPACE_NOT_FOUND' }
+  })
   for (const [actor, client] of [
     [cli, 'cli'],
     [mcp, 'mcp']
@@ -389,6 +393,12 @@ it('actual three entry adapters decline adoption in a preparation-only project, 
     expect(
       await x('inspectAdoption', { projectId: p, revisionId: ticket }, actor, client)
     ).toMatchObject({ error: { code: 'WORKSPACE_FORBIDDEN' } })
+    for (const op of ['applyAdoption', 'cancelAdoption', 'recoverAdoption'] as const) {
+      expect(await x(op, { projectId: p, revisionId: ticket }, actor, client, key())).toMatchObject({
+        status: 'failed',
+        error: { code: 'WORKSPACE_FORBIDDEN' }
+      })
+    }
   }
   expect(fx.dialogs).toBe(0)
   fx.confirm = true // fixture approves temporary branch edit only; no production human decision or model.

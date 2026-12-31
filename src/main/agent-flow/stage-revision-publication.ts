@@ -177,7 +177,7 @@ export class StageRevisionPublicationHost {
   }
   async recover(q: StageRevisionIntent, p: StageWorkspacePrincipal): Promise<StageRevisionReceipt> {
     let r = this.store.load(q.projectId, q.revisionId)
-    if (!r) return deny('WORKSPACE_NOT_FOUND')
+    if (!r) return deny(p.source === 'desktop' ? 'WORKSPACE_NOT_FOUND' : 'WORKSPACE_FORBIDDEN')
     this.facts.authorized(r, p, 'project')
     if (r.phase === 'decision_saved' && r.existingGate) return this.observeExisting(r, p)
     if (r.phase === 'decision_saved') {

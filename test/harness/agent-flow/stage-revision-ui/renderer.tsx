@@ -32,7 +32,22 @@ type Scenario = {
   historical?: WorkspaceView
   originalContinue: number
 }
-const scenario = (window as Window & { fixtureRevision: Scenario }).fixtureRevision
+// Playwright injects this before the bundle is loaded. It is not present in a normal window.
+declare global {
+  interface Window {
+    fixtureRevision?: Scenario
+  }
+}
+const injectedScenario = window.fixtureRevision
+if (
+  !injectedScenario ||
+  typeof injectedScenario.formal?.versionId !== 'string' ||
+  typeof injectedScenario.formal?.text !== 'string' ||
+  !Number.isSafeInteger(injectedScenario.originalContinue) ||
+  injectedScenario.originalContinue < 0
+)
+  throw Error('Stage revision browser fixture missing or invalid initial scenario.')
+const scenario: Scenario = injectedScenario
 const resolve = (id?: string): WorkspaceView =>
   id && scenario.historical?.branchId === id ? scenario.historical : branch
 const api: StageWorkspaceApi = {

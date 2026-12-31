@@ -3095,9 +3095,11 @@ export class FlowCoordinatorHost {
     if(!this.db.inTransaction)throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
     const assessed=this.stageRevisionPlan(run,nodeId,taskId,false)
     if(!assessed.plan||assessed.plan.hash!==expectedPlanHash)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
-    const old=run.children.findLast(c=>c.nodeId===nodeId)!,node=run.config.graph!.nodes.find(n=>n.nodeId===nodeId)!,round=(old.stageRevisionRound??1)+1
+    const old=run.children.findLast(c=>c.nodeId===nodeId),node=run.config.graph?.nodes.find(n=>n.nodeId===nodeId),scoped=node?.scopedInputs,budget=scoped?.requestBudgetBytes
+    if(!old||!node||!scoped||typeof budget!=='number'||!Number.isSafeInteger(budget)||budget<=0)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
+    const round=(old.stageRevisionRound??1)+1
     this.store.reoccupy(run,run.scopeIds)
-    const candidate=this.specialists.describeScopedAssignment({projectId:run.projectId,nodeId,requestId:taskId,traceId:run.traceId,spanId:run.spanId,action:'start'}, {coordinatorTaskId:run.taskId,plan:assessed.plan,requestBudgetBytes:node.scopedInputs!.requestBudgetBytes,observations:node.scopedInputs!.observations})
+    const candidate=this.specialists.describeScopedAssignment({projectId:run.projectId,nodeId,requestId:taskId,traceId:run.traceId,spanId:run.spanId,action:'start'}, {coordinatorTaskId:run.taskId,plan:assessed.plan,requestBudgetBytes:budget,observations:scoped.observations})
     this.bindAssignmentHumanGate(run,candidate)
     if(!candidate.humanGatePolicy?.allowed.includes('edit'))throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED','stage-revision')
     candidate.humanGatePolicy={allowed:['edit']}
