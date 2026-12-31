@@ -97,9 +97,20 @@ export function legacyHumanInputManifest(
       selector.path === entry.path &&
       selector.required === entry.required &&
       (selector.purpose || undefined) === entry.purpose
+    const projectEntryAllowed = (
+      entry: ContextManifest['entries'][number]
+    ): boolean =>
+      Boolean(declared.projectContext) &&
+      entry.sourceStageKey === 'project:creative' &&
+      !entry.required &&
+      (entry.path === 'brief' ||
+        (entry.path.startsWith('anchors.') &&
+          declared.projectContext!.anchorIds.includes(entry.path.slice('anchors.'.length))))
     const authorized =
-      manifest.entries.every((entry) =>
-        declared.selectors.some((selector) => selects(selector, entry))
+      manifest.entries.every(
+        (entry) =>
+          declared.selectors.some((selector) => selects(selector, entry)) ||
+          projectEntryAllowed(entry)
       ) ||
       (declared.overflow === 'summarize' &&
         declared.summarySelector &&

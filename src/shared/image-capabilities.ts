@@ -53,7 +53,13 @@ export function isImageAspectRatio(value: unknown): value is ImageAspectRatio {
 
 /** 网关提交驱动：OpenAI Images 兼容 / TOAPIS 异步任务 / OpenRouter chat 生图 / 即梦或 Vidu 本机 CLI。 */
 export type ImageGatewayDriver =
-  'relay-text-images' | 'openai-images' | 'toapis-task' | 'openrouter-chat' | 'dreamina-cli' | 'vidu-cli'
+  | 'relay-text-images'
+  | 'openai-images'
+  | 'toapis-task'
+  | 'openrouter-chat'
+  | 'dreamina-cli'
+  | 'vidu-cli'
+  | 'custom-http'
 
 /** 参考图提交方式：二进制内联 / 先上传供应商换 URL / chat 消息内联 data URL / 本机文件路径。 */
 export type ImageReferenceMode = 'binary' | 'upload-url' | 'chat-inline' | 'local-path'
@@ -247,6 +253,27 @@ const SAFE_OPENAI_COMPAT_CAPABILITIES: ImageCapabilities = {
   referenceMode: 'binary'
 }
 
+/** Declared custom HTTP (`custom-http@1`): first version is text-to-image only. */
+const CUSTOM_HTTP_CAPABILITIES: ImageCapabilities = {
+  ratios: ['auto', '1:1', '16:9', '9:16', '4:3', '3:4'],
+  sizeOptions: [
+    AUTO_SIZE_OPTION,
+    { value: 'auto', label: '自动尺寸（16:9）', ratio: '16:9' },
+    { value: 'auto', label: '自动尺寸（9:16）', ratio: '9:16' },
+    { value: 'auto', label: '自动尺寸（4:3）', ratio: '4:3' },
+    { value: 'auto', label: '自动尺寸（3:4）', ratio: '3:4' }
+  ],
+  supportsSeed: false,
+  supportsReferenceImages: false,
+  maxReferenceImages: 0,
+  forwardsAspectRatio: true,
+  resolutions: [],
+  supportsQuality: false,
+  supportsTransparentBackground: false,
+  driver: 'custom-http',
+  referenceMode: 'binary'
+}
+
 /** Provider-specific local CLI profiles. Missing IDs never fall back to OpenAI. */
 function cliImageCapabilities(
   driver: 'dreamina-cli' | 'vidu-cli',
@@ -300,6 +327,8 @@ export function imageCapabilitiesFor(
       return OPENAI_IMAGE_CAPABILITIES
     case 'openrouter':
       return OPENROUTER_IMAGE_CAPABILITIES
+    case 'custom-http':
+      return CUSTOM_HTTP_CAPABILITIES
     case 'dreamina': {
       const profile = dreaminaImageProfile(modelId)
       return profile

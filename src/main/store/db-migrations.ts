@@ -11,7 +11,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 56
+export const DB_SCHEMA_VERSION = 58
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -882,7 +882,66 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       WHERE phase IN ('decision_saved','published');
   `),
   // M56: immutable independent selective-refresh consent provenance (not a send grant).
-  (database) => database.exec(SELECTIVE_REFRESH_AUTHORITY_DDL)
+  (database) => database.exec(SELECTIVE_REFRESH_AUTHORITY_DDL),
+  // M57: external run execution plans, step breakpoints and original-task recovery.
+  // Only IDs, safe state enums and hashes; never prompts, request bodies, secrets or URLs.
+  (database) => database.exec(`
+    CREATE TABLE external_run_plans (
+      task_id TEXT PRIMARY KEY REFERENCES external_runs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL, graph_version INTEGER NOT NULL, mode TEXT NOT NULL,
+      scope_hash TEXT, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE external_run_steps (
+      task_id TEXT NOT NULL REFERENCES external_run_plans(task_id) ON DELETE CASCADE,
+      step_id TEXT NOT NULL, ordinal INTEGER NOT NULL, node_id TEXT NOT NULL, node_type TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending','dispatching','submitted','succeeded','failed','unknown','skipped','aborted-before-dispatch')),
+      error_code TEXT, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(task_id, step_id)
+    );
+    CREATE INDEX idx_external_run_steps_order ON external_run_steps(task_id, ordinal);
+    CREATE TABLE external_run_calls (
+      task_id TEXT NOT NULL, call_id TEXT NOT NULL, step_id TEXT NOT NULL,
+      kind TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
+      connection_digest TEXT NOT NULL, gateway_task_id TEXT NOT NULL,
+      provider_task_id TEXT,
+      status TEXT NOT NULL CHECK(status IN ('dispatching','submitted','succeeded','failed','unknown','aborted-before-dispatch')),
+      error_code TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(task_id, call_id),
+      FOREIGN KEY(task_id, step_id) REFERENCES external_run_steps(task_id, step_id) ON DELETE CASCADE
+    );
+    CREATE INDEX idx_external_run_calls_step ON external_run_calls(task_id, step_id);
+    CREATE TABLE external_run_recovery_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id TEXT NOT NULL REFERENCES external_runs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('recover')),
+      outcome TEXT NOT NULL, detail_code TEXT, counts_json TEXT, created_at INTEGER NOT NULL
+    );
+    CREATE INDEX idx_external_run_recovery_task ON external_run_recovery_history(task_id, created_at);
+  `),
+  // M58: safe resume of failed/cancelled external runs under the same task id.
+  // Attempt counters make new gateway calls separable from older breakpoint rows;
+  // recovery_revision rejects stale clients and serializes resume/finish writers.
+  (database) => database.exec(`
+    ALTER TABLE external_run_plans ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE external_run_plans ADD COLUMN recovery_revision INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE external_run_plans ADD COLUMN inputs_declared INTEGER NOT NULL DEFAULT 0
+      CHECK(inputs_declared IN (0, 1));
+    ALTER TABLE external_run_plans ADD COLUMN last_resume_at INTEGER;
+    ALTER TABLE external_run_calls ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+    CREATE TABLE external_run_resume_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id TEXT NOT NULL REFERENCES external_runs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL,
+      attempt INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN (
+        'started','failed_before_dispatch','outcome_unknown','completed','failed','cancelled','handed_off'
+      )),
+      detail_code TEXT,
+      counts_json TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX idx_external_run_resume_task ON external_run_resume_history(task_id, attempt, created_at);
+  `)
 ]
 
 // The same immutable statements create new databases and identify pre-release

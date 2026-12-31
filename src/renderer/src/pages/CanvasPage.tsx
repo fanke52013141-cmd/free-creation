@@ -16,6 +16,7 @@ import { Icon } from '../components/Icon'
 import { Tooltip } from '../components/Tooltip'
 import { CanvasTopHistory } from '../canvas/CanvasHistoryDock'
 import { CanvasTransferMenu } from '../canvas/CanvasTransferMenu'
+import { ProjectCreativePanel } from '../components/ProjectCreativePanel'
 import { TopbarIconButton } from '../components/TopbarIconButton'
 import { toast } from '../stores/toast'
 
@@ -29,6 +30,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   const [loading, setLoading] = useState(true)
   const [recoveryPrompt, setRecoveryPrompt] = useState(false)
   const [recoveryBusy, setRecoveryBusy] = useState<'restore' | 'discard' | null>(null)
+  const [showCreativeProfile, setShowCreativeProfile] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
   const setHome = useAppStore((s) => s.setHome)
@@ -335,6 +337,13 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
         </div>
 
         <div className="topbar-actions">
+          <TopbarIconButton
+            className="topbar-shortcut"
+            aria-label="项目创作档案"
+            onClick={() => setShowCreativeProfile(true)}
+          >
+            <Icon name="document" size={16} />
+          </TopbarIconButton>
           <CanvasTransferMenu project={currentProject ?? file.meta} />
           <TopbarIconButton
             className="topbar-shortcut"
@@ -390,6 +399,13 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
         project={currentProject?.id === file.meta.id ? currentProject : file.meta}
         initialSnapshot={file.tldrawSnapshot}
       />
+      {showCreativeProfile && (
+        <ProjectCreativePanel
+          projectId={projectId}
+          projectName={currentProject?.name ?? file.meta.name}
+          onClose={() => setShowCreativeProfile(false)}
+        />
+      )}
     </div>
   )
 }

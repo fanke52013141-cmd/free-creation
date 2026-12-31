@@ -11,6 +11,11 @@ import { getDb } from '../store/db'
 import { getMediaAsset } from '../store/media.repo'
 import { GatewayError } from './factory'
 import { opaqueId } from './protocol-ids'
+import {
+  beginExternalRunGatewayCall,
+  markExternalRunGatewaySubmitted,
+  settleExternalRunGatewayCall
+} from '../agent-access/run-recovery-store'
 
 type Request = ImageEditInput | ImageGenerateInput | SpeechGenerateInput
 type Operation = 'image.generate' | 'image.edit' | 'speech.synthesize'
@@ -19,6 +24,8 @@ export interface RemoteReceipt {
   taskId?: string
   fileId?: string
   referenceHashes?: string[]
+  /** Non-secret format hint so original-task recovery can materialize audio correctly. */
+  audioFormat?: string
 }
 
 export interface GenerationJournal {
@@ -47,7 +54,8 @@ export function generationConnectionDigest(provider: ProviderConfig): string {
     provider.baseURL,
     provider.apiKey,
     provider.headers ?? {},
-    ...(provider.dreaminaAccountFingerprint ? [provider.dreaminaAccountFingerprint] : [])
+    ...(provider.dreaminaAccountFingerprint ? [provider.dreaminaAccountFingerprint] : []),
+    ...(provider.customHttp ? [provider.customHttp] : [])
   ])
 }
 
@@ -77,17 +85,48 @@ export async function withGenerationReceipt(
     count > 100
   )
     throw new GatewayError('INVALID_INPUT', '无效的生成批次标识')
+  const externalTaskId =
+    typeof scope.externalTaskId === 'string' &&
+    /^[a-zA-Z0-9_:-]{1,160}$/.test(scope.externalTaskId)
+      ? scope.externalTaskId
+      : undefined
+  if (scope.externalTaskId !== undefined && !externalTaskId)
+    throw new GatewayError('INVALID_INPUT', '无效的外部任务标识')
   const batch =
     'rg-' +
     digest({
       operation,
       ...input,
       diagnostics: undefined,
-      generation: { nodeId, count, loop: iteration?.loopId, item: iteration?.itemId }
+      generation: {
+        nodeId,
+        count,
+        loop: iteration?.loopId,
+        item: iteration?.itemId,
+        ...(externalTaskId ? { externalTaskId } : {})
+      }
     })
   const connection = generationConnectionDigest(provider)
   const id = batch + ':' + index
   const db = getDb()
+  let ledgerStarted = false
+  const startLedgerCall = (): void => {
+    if (!externalTaskId || ledgerStarted) return
+    if (
+      !beginExternalRunGatewayCall({
+        taskId: externalTaskId,
+        projectId: input.projectId,
+        nodeId,
+        gatewayTaskId: id,
+        kind: operation,
+        providerId: input.providerId,
+        modelId: input.modelId,
+        connectionDigest: connection
+      })
+    )
+      throw new GatewayError('GENERATION_REJECTED', '所属外部任务已不在执行中，未提交请求')
+    ledgerStarted = true
+  }
   if (active.has(id)) throw new GatewayError('TASK_IN_FLIGHT', '该生成任务正在执行，请等待原任务')
   active.add(id)
   try {
@@ -150,11 +189,13 @@ export async function withGenerationReceipt(
     let reserved = false
     let recoverable = Boolean(original)
     let rejected = false
-    if (original)
+    if (original) {
+      startLedgerCall()
       emitGatewayEvent('task.control.started', '按原任务回执恢复取回', undefined, {
         upstreamTaskId: original.taskId,
         attributes: { operation, state: 'resuming' }
       })
+    }
     const journal: GenerationJournal = {
       original,
       reserve() {
@@ -180,6 +221,14 @@ export async function withGenerationReceipt(
           )
         if (inserted.changes !== 1)
           throw new GatewayError('TASK_IN_FLIGHT', '原生成任务已被接管，未重复提交')
+        try {
+          startLedgerCall()
+        } catch (error) {
+          db.prepare(
+            "DELETE FROM tasks WHERE id=? AND project_id=? AND kind=? AND status='submitted' AND output IS NULL AND input=?"
+          ).run(id, input.projectId, operation, JSON.stringify({ connection }))
+          throw error
+        }
         reserved = true
       },
       accepted(receipt) {
@@ -191,6 +240,11 @@ export async function withGenerationReceipt(
         if (changed.changes !== 1)
           throw new GatewayError('TASK_OUTCOME_UNKNOWN', '任务回执未能保存，请核对原任务')
         recoverable = true
+        if (externalTaskId) {
+          const providerTaskId = opaqueId(receipt.taskId) ?? opaqueId(receipt.fileId)
+          if (providerTaskId)
+            markExternalRunGatewaySubmitted(externalTaskId, id, providerTaskId)
+        }
         if (operation === 'speech.synthesize')
           emitGatewayEvent('model.request.accepted', '配音任务回执已保存', undefined, {
             upstreamTaskId: receipt.taskId,
@@ -200,6 +254,8 @@ export async function withGenerationReceipt(
       rejected() {
         db.prepare("DELETE FROM tasks WHERE id=? AND status IN ('submitted','running')").run(id)
         rejected = true
+        if (externalTaskId && ledgerStarted)
+          settleExternalRunGatewayCall(externalTaskId, id, 'failed', 'GENERATION_REJECTED')
       }
     }
     const asset = await execute(journal).catch((error: unknown) => {
@@ -215,6 +271,18 @@ export async function withGenerationReceipt(
           : error instanceof Error && error.message.includes('不一致')
             ? '原任务回执或结果标识不一致'
             : '未能确认上游响应或产物'
+      if (externalTaskId && ledgerStarted && !rejected) {
+        try {
+          settleExternalRunGatewayCall(
+            externalTaskId,
+            id,
+            'unknown',
+            error instanceof GatewayError ? error.code : 'TASK_OUTCOME_UNKNOWN'
+          )
+        } catch {
+          // A trace write must not mask the recoverable generation error.
+        }
+      }
       if (rejected) throw new GatewayError('GENERATION_REJECTED', detail)
       if (recoverable)
         throw new GatewayError(
@@ -244,6 +312,13 @@ export async function withGenerationReceipt(
     } catch (error) {
       db.exec('ROLLBACK TO complete_generation_receipt; RELEASE complete_generation_receipt')
       throw error
+    }
+    if (externalTaskId && ledgerStarted) {
+      try {
+        settleExternalRunGatewayCall(externalTaskId, id, 'succeeded')
+      } catch {
+        // The provider result is already committed; never turn a successful receipt into a paid retry.
+      }
     }
     if (original)
       emitGatewayEvent('task.control.completed', '原单取回完成', undefined, {

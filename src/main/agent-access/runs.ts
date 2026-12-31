@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getDb } from '../store/db'
+import { recordResumeTerminal, settleExternalRunStepsOnOrphaned } from './run-recovery-store'
 import { NODE_EXECUTE_MAX_NODES } from '../../shared/agent-access/run-ops'
 
 // 外部节点执行任务账本（F3）。main 是任务状态的唯一拥有者；
@@ -104,6 +105,8 @@ export function reportExternalRun(
       row.status
     )
   if (changed.changes !== 1) return null
+  if (TERMINAL.has(next))
+    recordResumeTerminal(id, next as 'completed' | 'failed' | 'cancelled' | 'handed-off', detail?.error)
   return getExternalRun(id)
 }
 
@@ -152,8 +155,11 @@ export function settleOrphanedExternalRuns(): {
   db.transaction(() => {
     const now = Date.now()
     for (const row of rows)
-      if (update.run(now, row.id).changes === 1)
+      if (update.run(now, row.id).changes === 1) {
         settled.push({ id: row.id, projectId: row.project_id, from: row.status })
+        recordResumeTerminal(row.id, 'failed', 'HOST_RESTARTED')
+      }
+    settleExternalRunStepsOnOrphaned(settled.map((row) => row.id))
   })()
   return settled
 }

@@ -34,7 +34,10 @@ import { IMAGE_EDIT_SIZES } from '../../shared/image-edit'
 import { closestImageAspectRatio, imageCapabilitiesFor, imageCapabilityIssues, type ImageAspectRatio, type ImageCapabilities } from '../../shared/image-capabilities'
 import type { MediaAsset, ProviderConfig } from '../../shared/types'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
-import { readMediaBuffer, saveBufferAsset } from '../store/media.repo'
+import { getMediaAsset, readMediaBuffer, saveBufferAsset } from '../store/media.repo'
+import { getDb } from '../store/db'
+import { getProvider } from './providers.repo'
+import type { GatewayRecoveryResult } from './recovery-types'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 import { createImageModel, GatewayError, requireProvider } from './factory'
@@ -42,6 +45,8 @@ import { dreaminaMediaPath, generateImageWithDreamina } from './dreamina-cli'
 import { viduMediaPath, generateImageWithVidu } from './vidu-cli'
 import { requireVerifiedCliOperation } from './cli-media-contract'
 import { isViduImage26 } from '../../shared/vidu-models'
+import { executeCustomHttpImage } from './custom-http'
+import { customHttpConfigIssues } from '../../shared/custom-http'
 
 // 桌面启动后注入 Chromium 网络栈，图片上传/轮询/下载跟随系统代理。
 // 单测未启动 Electron 时保留可模拟的标准 fetch。
@@ -148,6 +153,9 @@ async function generateImageToAssetAfterAdmission(
       case 'dreamina-cli':
       case 'vidu-cli':
         asset = await generateWithImageCli(provider, input, capabilities, diagnostics, signal)
+        break
+      case 'custom-http':
+        asset = await generateWithCustomHttp(provider, input, diagnostics, signal)
         break
       default:
         asset = await generateWithOpenAiImages(input, capabilities, diagnostics, signal)
@@ -617,6 +625,96 @@ async function downloadImageAsAsset(
   }
 }
 
+async function generateWithCustomHttp(
+  provider: ProviderConfig,
+  input: ImageGenerateInput,
+  diagnostics: GatewayDiagnosticsContext,
+  signal?: AbortSignal
+): Promise<MediaAsset> {
+  const declaration = provider.customHttp
+  if (!declaration || customHttpConfigIssues(declaration).length > 0)
+    throw new GatewayError('UNSUPPORTED_PROTOCOL_FEATURE', '自定义 HTTP 声明缺失或无效，请重新保存并验证该连接')
+  const mediaAttributes = { operation: 'image.generate' }
+  return withGenerationReceipt('image.generate', input, provider, async (journal) => {
+    try {
+      const result = await executeCustomHttpImage({
+        declaration,
+        baseUrl: provider.baseURL,
+        apiKey: provider.apiKey,
+        ...(provider.headers ? { headers: provider.headers } : {}),
+        modelId: input.modelId,
+        prompt: input.prompt,
+        ...(input.size ? { size: input.size } : {}),
+        ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+        ...(signal ? { signal } : {}),
+        ...(journal?.original?.taskId ? { originalTaskId: journal.original.taskId } : {}),
+        hooks: {
+          reserve: () => journal?.reserve(),
+          accepted: (taskId) => journal?.accepted({ taskId }),
+          rejected: () => journal?.rejected(),
+          onTaskAccepted: (taskId) => {
+            emitGatewayEvent('model.request.accepted', '远端已接受自定义 HTTP 生图任务', diagnostics, {
+              upstreamTaskId: taskId,
+              attributes: {
+                operation: 'image.generate',
+                providerId: input.providerId,
+                modelId: input.modelId
+              }
+            })
+          },
+          onDownloadStarted: () => {
+            emitGatewayEvent('media.download_started', '开始下载自定义 HTTP 图片结果', diagnostics, {
+              attributes: mediaAttributes
+            })
+          },
+          onDownloadCompleted: (bytes, mime) => {
+            emitGatewayEvent('media.download_completed', '自定义 HTTP 图片结果下载完成', diagnostics, {
+              attributes: { ...mediaAttributes, byteSize: bytes, mime }
+            })
+          },
+          onDownloadFailed: (error) => {
+            emitGatewayEvent('media.download_failed', '自定义 HTTP 图片结果下载失败', diagnostics, {
+              error,
+              attributes: mediaAttributes
+            })
+          }
+        }
+      })
+      signal?.throwIfAborted()
+      emitGatewayEvent('media.persist_started', '开始写入媒体库', diagnostics, {
+        ...(result.remoteTaskId ? { upstreamTaskId: result.remoteTaskId } : {}),
+        attributes: { ...mediaAttributes, mime: result.mime }
+      })
+      try {
+        const asset = await saveBufferAsset(input.projectId, result.buf, result.ext, input.prompt.trim().slice(0, 24))
+        emitGatewayEvent('media.persist_completed', '自定义 HTTP 生成结果已入库', diagnostics, {
+          ...(result.remoteTaskId ? { upstreamTaskId: result.remoteTaskId } : {}),
+          attributes: { ...mediaAttributes, mediaId: asset.id, mime: asset.mime }
+        })
+        return asset
+      } catch (error) {
+        emitGatewayEvent('media.persist_failed', '自定义 HTTP 生成结果入库失败', diagnostics, {
+          ...(result.remoteTaskId ? { upstreamTaskId: result.remoteTaskId } : {}),
+          error,
+          attributes: mediaAttributes
+        })
+        throw error
+      }
+    } catch (error) {
+      emitGatewayEvent('model.request.attempt_failed', '自定义 HTTP 生图请求失败', diagnostics, {
+        error,
+        privateValues: [input.prompt, provider.apiKey],
+        attributes: {
+          operation: 'image.generate',
+          providerId: input.providerId,
+          modelId: input.modelId
+        }
+      })
+      throw error
+    }
+  })
+}
+
 async function generateWithToapisTask(
   provider: ProviderConfig,
   input: ImageGenerateInput,
@@ -1063,5 +1161,124 @@ async function generateImageEditToAssetAfterAdmission(
       attributes
     })
     throw error
+  }
+}
+
+/**
+ * C1：只查询原供应商图片任务并取回已生成产物，绝不重新提交生图。
+ * 只接受原回执 taskId；连接漂移、缺号或端点不可判定时返回 blocked/pending。
+ */
+export async function recoverToapisImageTask(
+  gatewayTaskId: string,
+  projectId: string
+): Promise<GatewayRecoveryResult> {
+  const row = getDb()
+    .prepare(
+      "SELECT * FROM tasks WHERE id=? AND project_id=? AND kind IN ('image.generate','image.edit')"
+    )
+    .get(gatewayTaskId, projectId) as
+    | {
+        id: string
+        provider_id: string
+        status: string
+        input: string | null
+        output: string | null
+      }
+    | undefined
+  if (!row) return { status: 'blocked', errorCode: 'GATEWAY_TASK_NOT_FOUND' }
+  if (row.status === 'success' && row.output) {
+    try {
+      const mediaId = (JSON.parse(row.output) as { mediaId?: string }).mediaId
+      if (mediaId && getMediaAsset(mediaId)) return { status: 'succeeded', mediaId }
+      return { status: 'blocked', errorCode: 'MEDIA_NOT_FOUND' }
+    } catch {
+      return { status: 'blocked', errorCode: 'MEDIA_NOT_FOUND' }
+    }
+  }
+  let saved: { connection?: string; receipt?: { taskId?: string; referenceHashes?: string[] } }
+  try {
+    saved = JSON.parse(row.input ?? '{}') as typeof saved
+  } catch {
+    return { status: 'blocked', errorCode: 'GATEWAY_TASK_INVALID' }
+  }
+  const remoteTaskId = saved.receipt?.taskId
+  if (!remoteTaskId) return { status: 'blocked', errorCode: 'PROVIDER_TASK_REF_MISSING' }
+  const provider = await getProvider(row.provider_id)
+  if (!provider) return { status: 'blocked', errorCode: 'PROVIDER_NOT_FOUND' }
+  if (provider.specId !== 'toapis')
+    return { status: 'blocked', errorCode: 'UNSUPPORTED_RECOVERY_KIND' }
+  if (!saved.connection || generationConnectionDigest(provider) !== saved.connection)
+    return { status: 'blocked', errorCode: 'PROVIDER_DRIFTED' }
+  const base = provider.baseURL.replace(/\/+$/, '')
+  const knownPath = toapisTaskQueryPathByProvider.get(provider.id) ?? null
+  const candidates = knownPath ? [knownPath] : TOAPIS_TASK_QUERY_PATHS
+  let task: Record<string, unknown> | null = null
+  let notFound = 0
+  for (const path of candidates) {
+    let res: Response
+    try {
+      res = await imageFetch(`${base}${path}${remoteTaskId}`, {
+        headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}` },
+        signal: AbortSignal.timeout(30_000),
+        redirect: 'error'
+      })
+    } catch {
+      return { status: 'pending' }
+    }
+    if (res.status === 404) {
+      notFound += 1
+      continue
+    }
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) return { status: 'blocked', errorCode: 'UPSTREAM_AUTH' }
+      if (res.status === 429 || res.status >= 500) return { status: 'pending' }
+      return { status: 'blocked', errorCode: 'UPSTREAM_ERROR' }
+    }
+    const json: unknown = parseProtocolJson(await res.text())
+    if (!json || typeof json !== 'object') return { status: 'blocked', errorCode: 'EMPTY_RESULT' }
+    const candidate = json as Record<string, unknown>
+    try {
+      assertMatchingId(candidate, remoteTaskId)
+      if (candidate.data && !Array.isArray(candidate.data) && typeof candidate.data === 'object')
+        assertMatchingId(candidate.data as Record<string, unknown>, remoteTaskId)
+    } catch {
+      return { status: 'blocked', errorCode: 'PROVIDER_TASK_MISMATCH' }
+    }
+    if (!knownPath) toapisTaskQueryPathByProvider.set(provider.id, path)
+    task = candidate
+    break
+  }
+  if (!task) {
+    if (notFound === candidates.length) return { status: 'blocked', errorCode: 'PROVIDER_TASK_NOT_FOUND' }
+    return { status: 'pending' }
+  }
+  const rawStatus = receiptState(task)
+  const imageUrl = extractFirstImageValue(task, new Set(saved.receipt?.referenceHashes ?? []))
+  const completed = isComplete(rawStatus) || (!rawStatus && Boolean(imageUrl))
+  if (!completed) {
+    if (isFailure(rawStatus)) {
+      if (!hasTerminalFailure(task)) return { status: 'pending' }
+      getDb()
+        .prepare("UPDATE tasks SET status='failed',error=?,updated_at=? WHERE id=?")
+        .run('TOAPIS_TASK_FAILED', Date.now(), row.id)
+      return { status: 'failed', errorCode: 'TOAPIS_TASK_FAILED' }
+    }
+    return { status: 'pending' }
+  }
+  if (!imageUrl) return { status: 'failed', errorCode: 'EMPTY_RESULT' }
+  try {
+    const asset = await downloadImageAsAsset(projectId, imageUrl, '恢复产物', {
+      taskId: remoteTaskId,
+      signal: AbortSignal.timeout(90_000)
+    })
+    getDb()
+      .prepare("UPDATE tasks SET status='success',output=?,error=NULL,updated_at=? WHERE id=?")
+      .run(JSON.stringify({ mediaId: asset.id }), Date.now(), row.id)
+    return { status: 'succeeded', mediaId: asset.id }
+  } catch (error) {
+    const code = error instanceof GatewayError ? error.code : 'UPSTREAM_ERROR'
+    if (code === 'EMPTY_RESULT' || code === 'INVALID_INPUT' || code === 'INVALID_RESPONSE')
+      return { status: 'failed', errorCode: code }
+    return { status: 'pending' }
   }
 }

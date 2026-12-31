@@ -109,12 +109,12 @@ it('applies M56 once after published M53 and M54/M55, rolls back a partially cre
     expect(schema()).toEqual(originalSchema)
     expect(priorRows()).toEqual(originalRows)
     expect(migrateDatabase(db)).toBe(55)
-    expect(db.pragma('user_version', { simple: true })).toBe(56)
-    expect(migrateDatabase(db)).toBe(56)
+    expect(db.pragma('user_version', { simple: true })).toBe(DB_SCHEMA_VERSION)
+    expect(migrateDatabase(db)).toBe(DB_SCHEMA_VERSION)
     expect(priorRows()).toEqual(originalRows)
     db.prepare("INSERT INTO flow_selective_refresh_authorities VALUES('p','coordinator','run','op','owner','epoch','[]','[]','confirmed',1)").run()
     expect(db.prepare('SELECT COUNT(*) FROM flow_selective_refresh_authorities').pluck().get()).toBe(1)
-    expect(migrateDatabase(db)).toBe(56)
+    expect(migrateDatabase(db)).toBe(DB_SCHEMA_VERSION)
     expect(db.prepare('SELECT state FROM flow_selective_refresh_authorities').pluck().get()).toBe('confirmed')
     expect(db.pragma('foreign_key_check')).toEqual([])
   } finally {
@@ -137,6 +137,41 @@ it('rejects both prematurely stamped authority table and missing M56 table witho
     expect(() => migrateDatabase(db)).toThrow('SQLite stage preview schema conflicts with the published M53 lineage')
     expect(db.pragma('user_version', { simple: true })).toBe(56)
     expect(schema()).toEqual(missing)
+  } finally {
+    db.close()
+  }
+})
+
+it('upgrades published M56 through recovery M57 and resume M58 atomically without losing plans', () => {
+  const db = new Database(':memory:')
+  try {
+    db.pragma('foreign_keys = ON')
+    function interruptAfter(fragment: string): void {
+      expect(() => migrateDatabase({
+        exec(sql: string) {
+          db.exec(sql)
+          if (sql.includes(fragment)) throw new Error('interrupted migration')
+        },
+        pragma: (...args: Parameters<typeof db.pragma>) => db.pragma(...args),
+        prepare: (sql: string) => db.prepare(sql)
+      })).toThrow('interrupted migration')
+    }
+    const version = () => db.pragma('user_version', { simple: true })
+    interruptAfter('CREATE TABLE external_run_plans')
+    expect(version()).toBe(56)
+    expect(db.pragma('table_info(external_run_plans)')).toEqual([])
+    db.prepare("INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','fixture',1,1)").run()
+    db.prepare("INSERT INTO external_runs (id,project_id,mode,node_ids,status,created_at,updated_at) VALUES('t','p','single','[]','failed',1,1)").run()
+    interruptAfter('CREATE TABLE external_run_resume_history')
+    expect(version()).toBe(57)
+    db.prepare("INSERT INTO external_run_plans VALUES('t','p',3,'single',NULL,1)").run()
+    expect(migrateDatabase(db)).toBe(57)
+    expect(version()).toBe(DB_SCHEMA_VERSION)
+    expect(migrateDatabase(db)).toBe(DB_SCHEMA_VERSION)
+    expect(db.prepare('SELECT * FROM external_run_plans').get()).toMatchObject({
+      task_id: 't', graph_version: 3, attempt: 1, recovery_revision: 0, inputs_declared: 0
+    })
+    expect(db.pragma('foreign_key_check')).toEqual([])
   } finally {
     db.close()
   }

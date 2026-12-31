@@ -49,6 +49,8 @@ export type RequestWorkflowInputs = (request: {
 }) => Promise<readonly FormInput[] | null>
 
 export interface WorkflowInputOptions {
+  /** 外部 Run 任务 ID；断点台账与网关边界使用。 */
+  externalTaskId?: string
   onExternalCommit?: import('@shared/agent-access/verify').RecordExternalCommit
   /** The detached run already acknowledged its own project save. */
   onBackgroundGenerationCommitted?: () => void
@@ -63,6 +65,11 @@ export interface WorkflowInputOptions {
   promptOptionalOnly?: boolean
   offerCompositeOverrides?: boolean
   confirmPaidRerun?: boolean
+  /**
+   * 主进程安全续跑传入的已成功步骤：其输出只从持久化结果复用，绝不再调用模型；
+   * 任一已成功步骤缺少可复用输出时在启动前以 RECOVERY_INPUT_UNAVAILABLE 拒绝。
+   */
+  resumeCompletedNodeIds?: readonly string[]
   /**
    * 本轮汇总表单里用户「留空跳过」的可选端口。
    * 节点级预检据此不再重复询问同一个端口（D-15：可选输入重复询问）。

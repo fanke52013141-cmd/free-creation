@@ -445,6 +445,11 @@ export async function probeProvider(input: ProbeProviderInput): Promise<ProbePro
   const p = await draftToConfig(input)
   if (cliProtocolForSpec(p.specId) || p.specId === 'qianwen-web')
     return { items: [], summary: await freeConnectionMessage(p) }
+  if (p.specId === 'custom-http')
+    return {
+      items: [],
+      summary: '自定义 HTTP 连接按声明执行请求，不提供通用协议自检；请在模型列表对具体模型执行真实生图验证'
+    }
   const specs = await buildProbeSpecs(p)
   const items: ProviderProbeItem[] = []
 
@@ -482,6 +487,8 @@ export async function probeProvider(input: ProbeProviderInput): Promise<ProbePro
 
 /** 供 testProvider 复用的一句话结论：不新增按钮也能知道密钥是否被接受。 */
 export async function freeConnectionMessage(p: ProviderConfig): Promise<string> {
+  if (p.specId === 'custom-http')
+    return '自定义 HTTP 连接不发送通用只读探测；保存声明后请在模型列表对具体模型执行真实生图验证'
   // 千问创作网页额度：只读查询登录态与积分；不提交生成，不消耗积分。
   if (p.specId === 'qianwen-web') {
     const status = await qianwenSessionStatus()

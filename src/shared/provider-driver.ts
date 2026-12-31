@@ -6,9 +6,10 @@ import { isViduImageModel } from './vidu-models'
 import { isDreaminaVideoModel } from './dreamina-models'
 import { qianwenVideoProfile } from './qianwen-web-models'
 
-export type ProviderDriver = 'openai-compatible' | 'video' | 'native-speech' | 'local-cli' | 'vidu-cli'
+export type ProviderDriver = 'openai-compatible' | 'video' | 'native-speech' | 'local-cli' | 'vidu-cli' | 'custom-http'
 
 export function driverForSpec(specId: ProviderSpecId): ProviderDriver {
+  if (specId === 'custom-http') return 'custom-http'
   if (specId === 'vidu') return 'vidu-cli'
   // 即梦走本机 CLI：凭据是本机 OAuth 登录态，既没有 Base URL 也没有 API Key，
   // 因此既不能走 OpenAI 兼容驱动，也不能套用视频的 HTTP 任务驱动。

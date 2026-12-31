@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { contextValueBytes } from './material-budget'
 import { z } from 'zod'
 import { canonicalFlowJson } from './semantic-revision'
+import type { ProjectCreativeContextSnapshot } from '../project-creative'
 import {
   ContextManifestSchema,
   ContextMissingSchema,
@@ -55,6 +56,8 @@ export interface ContextBuildOptions {
   modelCapacityBytes?: number
   /** Material supplied through a confirmed request for this waiting stage. */
   humanMaterial?: string
+  /** 启动任务时冻结的项目创作档案；只有阶段声明 projectContext 时消费。 */
+  projectContext?: ProjectCreativeContextSnapshot
   /**
    * Internal effective-input reconstruction only: retain every deduplicated candidate
    * instead of clipping optional entries. The hash still uses the declared real limit.
@@ -121,6 +124,81 @@ export function buildContextManifest(
         required: selector.required,
         code: 'FIELD_MISSING'
       })
+  }
+  // 项目创作档案：独立预算、固定为任务启动时快照；只把已确认且摘要校验通过的锚点带入。
+  if (inputs.projectContext) {
+    const projectSourceKey = 'project:creative'
+    const snapshot = options.projectContext
+    const projectBudget = inputs.projectContext.budgetBytes
+    let projectBytes = 0
+    const addProjectEntry = (path: string, value: unknown, purpose: string): void => {
+      const bytes = contextValueBytes(value)
+      if (!options.includeAllCandidates && projectBytes + bytes > projectBudget) {
+        dropped.push({
+          sourceStageKey: projectSourceKey,
+          path,
+          required: false,
+          code: 'FIELD_MISSING'
+        })
+        return
+      }
+      projectBytes += bytes
+      const contentHash = sha256(canonicalFlowJson(value))
+      const candidateKey = canonicalFlowJson([projectSourceKey, contentHash])
+      candidatesByHash.set(candidateKey, {
+        sourceStageKey: projectSourceKey,
+        path,
+        kind: 'json',
+        value,
+        bytes,
+        required: false,
+        purpose,
+        contentHash
+      })
+    }
+    if (!snapshot) {
+      missing.push({
+        sourceStageKey: projectSourceKey,
+        path: '',
+        required: false,
+        code: 'DELIVERY_MISSING'
+      })
+    } else {
+      if (inputs.projectContext.includeBrief) {
+        addProjectEntry(
+          'brief',
+          { creativeRevision: snapshot.creativeRevision, brief: snapshot.profile.brief },
+          '项目说明书'
+        )
+      }
+      for (const anchorId of inputs.projectContext.anchorIds) {
+        const anchor = snapshot.profile.anchors.find((item) => item.anchorId === anchorId)
+        const usable =
+          anchor &&
+          anchor.status === 'confirmed' &&
+          anchor.integrity === 'verified'
+        if (!usable) {
+          missing.push({
+            sourceStageKey: projectSourceKey,
+            path: `anchors.${anchorId}`,
+            required: false,
+            code: 'FIELD_MISSING'
+          })
+          continue
+        }
+        addProjectEntry(
+          `anchors.${anchorId}`,
+          {
+            creativeRevision: snapshot.creativeRevision,
+            anchorId: anchor.anchorId,
+            mediaId: anchor.mediaId,
+            role: anchor.role,
+            note: anchor.note
+          },
+          '视觉参考锚点'
+        )
+      }
+    }
   }
   // Reserve the entire required budget before admitting optional selectors.
   const requiredBytes = [...candidatesByHash.values()].reduce(

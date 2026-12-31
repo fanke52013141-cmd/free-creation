@@ -53,6 +53,9 @@ import { ACCESS_ERROR_CATALOG } from '../../shared/agent-access/metadata'
 import { assertLicenseActive } from '../security/license/gate'
 import { DesktopAccessError, type AccessDesktop } from './desktop'
 import { verifyRun } from './run-verify'
+import { createExternalRunPlan, planStepsForNodes, type PlanStepInput } from './run-recovery-store'
+import { recoveryPrecheckFor, recoverExternalRun } from './run-recover'
+import { resumeExternalRun } from './run-resume'
 import { verifyInput } from '../../shared/agent-access/verify'
 import { AccessFailure } from './access-failure'
 import {
@@ -101,6 +104,7 @@ import { isFlowCommandOperation, runFlowCommandOperation } from './flow-commands
 import { isSettingsOperation, runSettingsOperation } from './settings-ops'
 import { runDiagnosticsOperation } from './diagnostics-ops'
 import { MODEL_ADMIN_OPERATION_IDS, runModelAdminOperation } from './model-admin-ops'
+import { CUSTOM_HTTP_OPERATION_IDS, runCustomHttpOperation } from './custom-http-ops'
 import { MEDIA_ASSET_OPERATION_IDS, runMediaAssetOperation } from './media-assets-ops'
 import { LIBRARY_CAPTURE_OPERATION_IDS, runLibraryCaptureOperation } from './library-capture-ops'
 import { CANVAS_HISTORY_OPERATION_IDS, runCanvasHistoryOperation } from './canvas-history-ops'
@@ -112,6 +116,10 @@ import { WEB_SEARCH_OPERATION_IDS, runWebSearchOperation } from './web-search-op
 import { PROVIDER_ADMIN_OPERATION_IDS, runProviderAdminOperation } from './provider-admin-ops'
 import { KEY_PACKAGE_OPERATION_IDS, runKeyPackageOperation } from './key-package-ops'
 import { runProjectSettingsOperation } from './project-settings-ops'
+import {
+  PROJECT_CREATIVE_OPERATION_IDS,
+  runProjectCreativeOperation
+} from './project-creative-ops'
 import {
   getProjectConcurrency, setProjectConcurrency, ProjectConcurrencyError
 } from '../store/project-concurrency'
@@ -318,9 +326,22 @@ export class LocalAccessService {
     }
     // The receipt and its task identity commit together before dispatch. An
     // unknown desktop acknowledgement is reconciled by ID, never by replay.
-    const reserveRun = (spec: ExternalRunSpec): ReturnType<typeof createExternalRun> => {
+    const reserveRun = (
+      spec: ExternalRunSpec,
+      plan?: { graphVersion: number; steps: PlanStepInput[]; scopeHash?: string; inputsDeclared?: boolean }
+    ): ReturnType<typeof createExternalRun> => {
       const row = getDb().transaction(() => {
         const reserved = createExternalRun(spec)
+        if (plan)
+          createExternalRunPlan(
+            reserved.id,
+            reserved.project_id,
+            plan.graphVersion,
+            reserved.mode,
+            plan.steps,
+            plan.scopeHash,
+            plan.inputsDeclared === true
+          )
         const pending: AccessResponse = {
           ...base, status: 'unknown',
           error: { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false, taskId: reserved.id }
@@ -561,7 +582,19 @@ export class LocalAccessService {
         if (!scope.nodeCount) throw new AccessFailure('EMPTY_CANVAS', 'canvas-scope')
         // An actual GUI job may have started while reading the scope.
         this.assertNoActiveTasks(id)
-        const run = reserveRun({ projectId: id, mode: 'canvas', scope })
+        const run = reserveRun(
+          { projectId: id, mode: 'canvas', scope },
+          {
+            graphVersion: scope.graphVersion,
+            scopeHash: scope.scopeHash,
+            steps: (() => {
+              const saved = projects.openProject(id)
+              return saved && saved.meta.graphVersion === scope.graphVersion
+                ? planStepsForNodes(saved, 'canvas', [])
+                : []
+            })()
+          }
+        )
         try {
           // Renderer must independently compare the pins against its frozen graph
           // before any execution and before acknowledging admission.
@@ -611,11 +644,19 @@ export class LocalAccessService {
         for (const nodeId of executeNodeIds)
           if (!executeFile.nodes.some((candidate) => candidate.id === nodeId))
             throw new AccessFailure('NODE_NOT_FOUND', 'precheck', nodeId.slice(0, 60))
-        const run = reserveRun({
-          projectId: id,
-          mode: (input.mode as 'single' | 'subgraph') ?? 'subgraph',
-          nodeIds: executeNodeIds
-        })
+        const executeMode = (input.mode as 'single' | 'subgraph') ?? 'subgraph'
+        const run = reserveRun(
+          {
+            projectId: id,
+            mode: executeMode,
+            nodeIds: executeNodeIds
+          },
+          {
+            graphVersion: executeFile.meta.graphVersion,
+            steps: planStepsForNodes(executeFile, executeMode, executeNodeIds),
+            inputsDeclared: Array.isArray(input.inputs) && input.inputs.length > 0
+          }
+        )
         try {
           await this.options.desktop.run({
             action: 'execute-nodes',
@@ -958,6 +999,8 @@ export class LocalAccessService {
         // （SqliteModelHost、ModelRuntime.resolveForExecution、媒体/推理环境探测）；
         // 全部只读，不发供应商请求、不写凭据，不落 execute 的普通分支。
         result = await runSettingsOperation(operationId, input)
+      } else if (CUSTOM_HTTP_OPERATION_IDS.has(operationId)) {
+        result = runCustomHttpOperation(operationId, input)
       } else if (MODEL_ADMIN_OPERATION_IDS.has(operationId)) {
         // F9（四）：模型连接与受控凭据写入复用 SqliteModelHost（GUI 模型设置同一实现）。
         // 明文密钥只在本进程内用于写入/计算指纹，不回传、不进日志；模型验证与发现
@@ -1029,6 +1072,12 @@ export class LocalAccessService {
               ...(this.options.desktop ? { desktop: this.options.desktop } : {})
             })
           : runProjectSettingsOperation(operationId, input)
+      } else if (PROJECT_CREATIVE_OPERATION_IDS.has(operationId)) {
+        // 项目创作档案：读写复用 projects.repo 的同一保存事务；确认锚点必须经桌面真人确认。
+        result = await runProjectCreativeOperation(operationId, input, {
+          ...(this.options.desktop ? { desktop: this.options.desktop } : {}),
+          activeProjectId: this.options.activeProjectId
+        })
       } else result = await this.execute(operationId, input)
       base.status = 'completed'
       // Repositories use optional undefined properties; the wire contract is JSON.
@@ -1628,6 +1677,22 @@ export class LocalAccessService {
         if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
         return verifyRun(verifyInput.parse(input))
       }
+      case 'run.recoveryPrecheck': {
+        if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
+        return recoveryPrecheckFor(id!, input.taskId as string)
+      }
+      case 'run.recover': {
+        if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
+        return recoverExternalRun(id!, input.taskId as string)
+      }
+      case 'run.resume': {
+        if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
+        return resumeExternalRun(
+          { desktop: this.options.desktop, activeProjectId: this.options.activeProjectId },
+          id!,
+          input as unknown as import('../../shared/agent-access/run-recovery').ResumeRunInput
+        )
+      }
       case 'run.wait': {
         // 只等待 external_runs 任务；flow 任务用 run.get 轮询（终态拥有者不同）。
         if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
@@ -1697,7 +1762,12 @@ export class LocalAccessService {
       case 'workspace.palettePreferences.save':
       case 'project.nodeVisibility.get':
       case 'project.nodeVisibility.set':
-        // F9：在 dispatch 分组分支里执行（需要 trace/span 与装配层依赖），不落在这里。
+      case 'project.creative.get':
+      case 'project.creative.update':
+      case 'project.creativeAnchor.upsert':
+      case 'project.creativeAnchor.confirm':
+      case 'project.creativeAnchor.disable':
+        // F9 / 创作档案：在 dispatch 分组分支里执行（需要桌面确认与项目存储），不落在这里。
         throw new AccessFailure('UNSUPPORTED_OPERATION', 'dispatch')
       case 'app.status':
         return {

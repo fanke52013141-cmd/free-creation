@@ -8,6 +8,9 @@ import { reportExternalRun } from './runs'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { clearGuiRunBusy, setGuiRunBusy } from './gui-busy'
 import { externalRunErrorCode } from './run-errors'
+import { reportExternalRunStep, settleRunStepsOnHostTerminal } from './run-recovery-store'
+import { ACCESS_STEP_REPORT } from '../../shared/agent-access/desktop'
+import { runStepReportSchema } from '../../shared/agent-access/run-recovery'
 
 // 外部执行任务的宿主报告通道（F3）。renderer 引擎在任务开始/到达终态时上报；
 // main 校验任务存在与状态迁移合法性。只接受状态码与稳定摘要，不接收正文。
@@ -82,6 +85,8 @@ export function registerLocalAgentTaskReports(
         error: parsed.data.status === 'failed' ? externalRunErrorCode(parsed.data.error) : undefined
       })
     if (!row || row.project_id !== parsed.data.projectId) return
+    if (parsed.data.status !== 'running')
+      settleRunStepsOnHostTerminal(row.id)
     emitGatewayEvent(
       `agent.access.task_${parsed.data.status}`,
       '外部执行任务状态',
@@ -101,5 +106,19 @@ export function registerLocalAgentTaskReports(
         }
       }
     )
+  })
+  ipcMain.on(ACCESS_STEP_REPORT, (event, raw: unknown) => {
+    const window = getWindow()
+    if (
+      !window ||
+      event.sender !== window.webContents ||
+      event.senderFrame !== window.webContents.mainFrame
+    )
+      return
+    if (!externalEnabled) return
+    const parsed = runStepReportSchema.safeParse(raw)
+    if (!parsed.success) return
+    // Host reports only node outcomes; dispatch/submission states come from gateway hooks.
+    reportExternalRunStep(parsed.data)
   })
 }

@@ -11,6 +11,7 @@ export const ACCESS_DESKTOP_REQUEST = 'local-agent:desktop-request'
 export const ACCESS_DESKTOP_REPLY = 'local-agent:desktop-reply'
 export const ACCESS_DESKTOP_COMMIT = 'local-agent:desktop-commit'
 export const ACCESS_TASK_REPORT = 'local-agent:task-report'
+export const ACCESS_STEP_REPORT = 'local-agent:step-report'
 /** renderer 用既有 task-report 通道上报 GUI 本地运行占用；不是 external_runs 任务 ID。 */
 export const GUI_LOCAL_RUN_TASK_PREFIX = 'gui-local:'
 export const DesktopRequestSchema = z
@@ -101,6 +102,8 @@ export const DesktopRequestSchema = z
     nodeIds: z.array(z.string().max(180)).min(1).max(NODE_EXECUTE_MAX_NODES).optional(),
     confirmPaidRerun: z.boolean().optional(),
     inputs: WorkflowInputsSchema.optional(),
+    /** 安全续跑：台账中已成功的步骤，复用其已保存输出并跳过重跑。 */
+    resumeCompletedNodeIds: z.array(z.string().min(1).max(180)).max(1000).optional(),
     /** execute-composite-headless：要执行的已发布节点流 manifest（main 已从能力仓库解析核对）。 */
     compositeManifest: compositeManifestSchema.optional(),
     compositeSelection: CompositeSelectionInput.optional(),

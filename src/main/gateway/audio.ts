@@ -33,13 +33,18 @@ import {
   voiceModifyOf,
   type SpeechConfig
 } from '../../shared/speech'
-import { getMediaAbsPath, readMediaBuffer, saveBufferAsset } from '../store/media.repo'
+import { getMediaAbsPath, getMediaAsset, readMediaBuffer, saveBufferAsset } from '../store/media.repo'
 import { getDb } from '../store/db'
 import { probeMediaDurationMs } from '../media/video-transform'
 import { looksLikeTar, pickAudioFromTar } from '../media/tar-audio'
 import { getProvider } from './providers.repo'
 import { assertMatchingId, opaqueId, parseProtocolJson } from './protocol-ids'
-import { withGenerationReceipt, type ConfirmUnacceptedSpeech, type GenerationJournal } from './generation-receipts'
+import { generationConnectionDigest, withGenerationReceipt, type ConfirmUnacceptedSpeech, type GenerationJournal } from './generation-receipts'
+import {
+  beginExternalRunGatewayCall,
+  settleExternalRunGatewayCall
+} from '../agent-access/run-recovery-store'
+import type { GatewayRecoveryResult } from './recovery-types'
 import { GatewayError } from './factory'
 import { CONTROL_TIMEOUT_MS, SYNTHESIS_TIMEOUT_MS, fetchUpstream } from './upstream-fetch'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
@@ -193,33 +198,94 @@ async function generateSpeechToAssetAfterAdmission(
     if (p.specId !== 'qianwen') {
       throw new GatewayError('INVALID_INPUT', '千问配音通道只能选择千问 AI 平台协议供应商')
     }
+    // 回传实际发出的 voice（含默认系统音色兜底结果）用于产物溯源。
+    // 千问配音内部已复用 withGenerationReceipt 写断点，这里不能再包一层台账。
     return generateQianwenSpeechToAsset(p, { ...input, text }, signal, confirmUnacceptedSpeech)
   }
+
   if (config.backend === 'volc') {
     if (input.modelId === ARK_AUDIO_MODEL && p.specId === 'volc-speech') {
-      const endpoint = arkAudioEndpoint(p.baseURL)
-      const references = await readVolcReferenceAudio(input, true)
-      const body = buildArkAudioBody(text, config, input.voiceId, references)
-      const res = await fetchUpstream(endpoint, { method: 'POST', headers: {
-        Authorization: 'Bearer ' + p.apiKey, 'Content-Type': 'application/json'
-      }, body: JSON.stringify(body), signal }, 10 * 60_000, '方舟声音生成')
-      if (!res.ok) throw upstreamError(res.status, await res.text().catch(() => ''), '方舟声音生成失败')
-      const links = arkArtifacts(await res.json())
-      const diagnostics = { projectId: input.projectId, nodeId: input.generation?.nodeId, nodeType: 'speech' }
-      const buffer = await readArkResult(links.audio, 100 * 1024 * 1024, signal, false, diagnostics)
-      if (buffer.length < 44 || buffer.toString('ascii',0,4) !== 'RIFF' || buffer.toString('ascii',8,12) !== 'WAVE')
-        throw new GatewayError('INVALID_RESPONSE', '方舟未返回 WAV 音频')
-      const subtitle = config.enableSubtitle && links.subtitle ?
-        parseArkSubtitle((await readArkResult(links.subtitle, 2 * 1024 * 1024, signal, true, diagnostics)).toString('utf8')) : undefined
-      return { asset: await saveAudioAsset(input.projectId, buffer, 'wav', text), voiceId: spokenAs,
-        ...(subtitle ? { subtitle } : {}) }
+      return withSpeechLedger(input, p, async () => {
+        const endpoint = arkAudioEndpoint(p.baseURL)
+        const references = await readVolcReferenceAudio(input, true)
+        const body = buildArkAudioBody(text, config, input.voiceId, references)
+        const res = await fetchUpstream(endpoint, { method: 'POST', headers: {
+          Authorization: 'Bearer ' + p.apiKey, 'Content-Type': 'application/json'
+        }, body: JSON.stringify(body), signal }, 10 * 60_000, '方舟声音生成')
+        if (!res.ok) throw upstreamError(res.status, await res.text().catch(() => ''), '方舟声音生成失败')
+        const links = arkArtifacts(await res.json())
+        const diagnostics = { projectId: input.projectId, nodeId: input.generation?.nodeId, nodeType: 'speech' }
+        const buffer = await readArkResult(links.audio, 100 * 1024 * 1024, signal, false, diagnostics)
+        if (buffer.length < 44 || buffer.toString('ascii',0,4) !== 'RIFF' || buffer.toString('ascii',8,12) !== 'WAVE')
+          throw new GatewayError('INVALID_RESPONSE', '方舟未返回 WAV 音频')
+        const subtitle = config.enableSubtitle && links.subtitle ?
+          parseArkSubtitle((await readArkResult(links.subtitle, 2 * 1024 * 1024, signal, true, diagnostics)).toString('utf8')) : undefined
+        return { asset: await saveAudioAsset(input.projectId, buffer, 'wav', text), voiceId: spokenAs,
+          ...(subtitle ? { subtitle } : {}) }
+      })
     }
     if (p.specId !== 'volc-speech') {
       throw new GatewayError('INVALID_INPUT', '火山语音合成 1.0 只能选择火山引擎语音供应商')
     }
-    return { ...(await generateViaVolc(p, input)), voiceId: spokenAs }
+    return withSpeechLedger(input, p, async () => ({
+      ...(await generateViaVolc(p, input)),
+      voiceId: spokenAs
+    }))
   }
   throw new GatewayError('INVALID_INPUT', '不支持的语音合成供应商')
+}
+
+/**
+ * 火山配音没有可恢复的供应商任务号，但仍须在请求边界留下外部 Run 断点：
+ * 宿主中断后步骤会落到 unknown 并提示人工核对，而不能被当作“尚未开始”静默跳过。
+ * 千问配音已由 withGenerationReceipt 写断点，不经过此函数，避免同一步骤重复记调用。
+ */
+async function withSpeechLedger<T>(
+  input: SpeechGenerateInput,
+  provider: ProviderConfig,
+  run: () => Promise<T>
+): Promise<T> {
+  const externalTaskId = input.generation?.externalTaskId
+  if (!externalTaskId) return run()
+  const callId = `speech-${randomUUID()}`
+  if (
+    !beginExternalRunGatewayCall({
+      taskId: externalTaskId,
+      projectId: input.projectId,
+      nodeId: input.generation?.nodeId,
+      gatewayTaskId: callId,
+      kind: 'speech.synthesize',
+      providerId: input.providerId,
+      modelId: input.modelId,
+      connectionDigest: generationConnectionDigest(provider)
+    })
+  )
+    throw new GatewayError('GENERATION_REJECTED', '所属外部任务已不在执行中，未提交请求')
+  try {
+    const result = await run()
+    try {
+      settleExternalRunGatewayCall(externalTaskId, callId, 'succeeded')
+    } catch {
+      // 产物已落盘，台账写入失败不能把成功合成变成可重复计费的重试。
+    }
+    return result
+  } catch (error) {
+    const code = error instanceof GatewayError ? error.code : 'SPEECH_ERROR'
+    const definitive = [
+      'INVALID_INPUT',
+      'PROVIDER_NOT_FOUND',
+      'PROVIDER_MISSING',
+      'PROVIDER_NO_KEY',
+      'PROVIDER_DRIFTED',
+      'UPSTREAM_AUTH'
+    ].includes(code)
+    try {
+      settleExternalRunGatewayCall(externalTaskId, callId, definitive ? 'failed' : 'unknown', code)
+    } catch {
+      // 保留原始业务错误，不用台账失败覆盖它。
+    }
+    throw error
+  }
 }
 
 /**
@@ -375,7 +441,7 @@ export async function generateMiniMaxAsyncAudioBuffer(
     assertMiniMaxOk(created, 'MiniMax 创建语音合成任务失败')
     taskId = opaqueId(created.task_id)
     fileId = opaqueId(created.file_id)
-    if (taskId || fileId) journal?.accepted({ taskId, fileId })
+    if (taskId || fileId) journal?.accepted({ taskId, fileId, audioFormat: format })
   }
   // 提交时的 file_id 仅是占位。必须先确认原任务成功，不可直接下载或重投。
   if (taskId) fileId = await pollMiniMaxAsyncTask(base, p, taskId, journal)
@@ -730,4 +796,112 @@ async function saveAudioAsset(
     asset.mime = mime
   }
   return asset
+}
+
+/** C1：仅查询原 MiniMax 异步配音任务并取回文件，不提交新任务。 */
+export async function recoverMiniMaxSpeechTask(
+  gatewayTaskId: string,
+  projectId: string
+): Promise<GatewayRecoveryResult> {
+  const row = getDb()
+    .prepare("SELECT * FROM tasks WHERE id=? AND project_id=? AND kind='speech.synthesize'")
+    .get(gatewayTaskId, projectId) as
+    | { id: string; provider_id: string; status: string; input: string | null; output: string | null }
+    | undefined
+  if (!row) return { status: 'blocked', errorCode: 'GATEWAY_TASK_NOT_FOUND' }
+  if (row.status === 'success' && row.output) {
+    try {
+      const mediaId = (JSON.parse(row.output) as { mediaId?: string }).mediaId
+      return mediaId && getMediaAsset(mediaId)
+        ? { status: 'succeeded', mediaId }
+        : { status: 'blocked', errorCode: 'MEDIA_NOT_FOUND' }
+    } catch {
+      return { status: 'blocked', errorCode: 'MEDIA_NOT_FOUND' }
+    }
+  }
+  let saved: {
+    connection?: string
+    receipt?: { taskId?: string; fileId?: string; audioFormat?: string }
+  }
+  try {
+    saved = JSON.parse(row.input ?? '{}') as typeof saved
+  } catch {
+    return { status: 'blocked', errorCode: 'GATEWAY_TASK_INVALID' }
+  }
+  const remoteTaskId = saved.receipt?.taskId
+  let fileId = opaqueId(saved.receipt?.fileId)
+  if (!remoteTaskId && !fileId) return { status: 'blocked', errorCode: 'PROVIDER_TASK_REF_MISSING' }
+  const provider = await getProvider(row.provider_id)
+  if (!provider) return { status: 'blocked', errorCode: 'PROVIDER_NOT_FOUND' }
+  if (provider.specId !== 'minimax')
+    return { status: 'blocked', errorCode: 'UNSUPPORTED_RECOVERY_KIND' }
+  if (!saved.connection || generationConnectionDigest(provider) !== saved.connection)
+    return { status: 'blocked', errorCode: 'PROVIDER_DRIFTED' }
+  const base = provider.baseURL.replace(/\/+$/, '')
+  if (remoteTaskId) {
+    let payload: Record<string, unknown>
+    try {
+      const res = await fetchUpstream(
+        `${base}/v1/query/t2a_async_query_v2?task_id=${encodeURIComponent(remoteTaskId)}`,
+        { headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}` } },
+        CONTROL_TIMEOUT_MS,
+        'MiniMax 恢复查询语音合成任务'
+      )
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403)
+          return { status: 'blocked', errorCode: 'UPSTREAM_AUTH' }
+        if (res.status === 404) return { status: 'blocked', errorCode: 'PROVIDER_TASK_NOT_FOUND' }
+        return { status: 'pending' }
+      }
+      payload = parseProtocolJson(await res.text()) as Record<string, unknown>
+    } catch {
+      return { status: 'pending' }
+    }
+    try {
+      assertMatchingId(payload, remoteTaskId)
+    } catch {
+      return { status: 'blocked', errorCode: 'PROVIDER_TASK_MISMATCH' }
+    }
+    try {
+      assertMiniMaxOk(payload as MiniMaxEnvelope, 'MiniMax 恢复查询语音合成任务失败')
+    } catch {
+      const message = String((payload.base_resp as { status_msg?: string } | undefined)?.status_msg ?? '')
+      return {
+        status: 'blocked',
+        errorCode: /api key/i.test(message) ? 'UPSTREAM_AUTH' : 'UPSTREAM_ERROR'
+      }
+    }
+    const lastStatus = typeof payload.status === 'string' ? payload.status : ''
+    fileId = opaqueId(payload.file_id)
+    if (/^(success|succeeded|completed)$/i.test(lastStatus) && !fileId)
+      return { status: 'failed', errorCode: 'EMPTY_RESULT' }
+    if (!/^(success|succeeded|completed)$/i.test(lastStatus)) {
+      if (/fail|error|expired|timeout|cancel/i.test(lastStatus)) {
+        getDb()
+          .prepare("UPDATE tasks SET status='failed',error=?,updated_at=? WHERE id=?")
+          .run('MINIMAX_TASK_FAILED', Date.now(), row.id)
+        return { status: 'failed', errorCode: 'MINIMAX_TASK_FAILED' }
+      }
+      return { status: 'pending' }
+    }
+  }
+  if (!fileId) return { status: 'failed', errorCode: 'EMPTY_RESULT' }
+  try {
+    const downloadUrl = await retrieveMiniMaxFileUrl(base, provider, fileId)
+    const downloaded = await downloadBinary(downloadUrl)
+    const audio = looksLikeTar(downloaded) ? pickAudioFromTar(downloaded) : downloaded
+    if (!audio) return { status: 'failed', errorCode: 'EMPTY_RESULT' }
+    const format = MINIMAX_FORMATS.has(saved.receipt?.audioFormat ?? '')
+      ? saved.receipt!.audioFormat!
+      : 'mp3'
+    const asset = await saveAudioAsset(projectId, audio, format, '恢复产物')
+    getDb()
+      .prepare("UPDATE tasks SET status='success',output=?,error=NULL,updated_at=? WHERE id=?")
+      .run(JSON.stringify({ mediaId: asset.id }), Date.now(), row.id)
+    return { status: 'succeeded', mediaId: asset.id }
+  } catch (error) {
+    const code = error instanceof GatewayError ? error.code : ''
+    if (code === 'EMPTY_RESULT') return { status: 'failed', errorCode: code }
+    return { status: 'pending' }
+  }
 }

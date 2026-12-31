@@ -106,6 +106,35 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       count: 'int',
       states: 'short'
     }),
+    // C1 原任务取回：只记步骤计数、受控结果枚举与稳定错误码；不记提示词、
+    // 完整 URL、供应商 Task ID、请求体或响应正文。只读预检复用 agent.access.*。
+    def('agent.run_recovery.started', 'info', 'main/agent-access/run-recover', {
+      recoverable: 'int',
+      manual: 'int'
+    }),
+    def('agent.run_recovery.completed', 'info', 'main/agent-access/run-recover', {
+      outcome: 'short',
+      code: 'short',
+      recovered: 'int',
+      pending: 'int',
+      failed: 'int',
+      blocked: 'int',
+      manual: 'int'
+    }),
+    // C2 安全续跑：只记 attempt、复用/重跑步骤计数、受控结果与稳定错误码；
+    // 不记节点内容、提示词、输入、供应商 Task ID、URL 或密钥。
+    def('agent.run_resume.started', 'info', 'main/agent-access/run-resume', {
+      attempt: 'int',
+      reused: 'int',
+      rerun: 'int'
+    }),
+    def('agent.run_resume.completed', 'info', 'main/agent-access/run-resume', {
+      outcome: 'short',
+      code: 'short',
+      attempt: 'int',
+      reused: 'int',
+      rerun: 'int'
+    }),
     // BL-01 人工决定：外部 Agent 请求的人工决定未生效时的唯一终态
     // （人拒绝 / 超时 / 无桌面 / 目标画布未打开）。只记操作身份、稳定错误码与原因枚举；
     // 确认框里的业务内容、提示词与密钥一律不入日志。

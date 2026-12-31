@@ -43,6 +43,12 @@ import {
   UpstreamStatusError
 } from './upstream-fetch'
 import { getProvider } from './providers.repo'
+import { generationConnectionDigest } from './generation-receipts'
+import {
+  beginExternalRunGatewayCall,
+  markExternalRunGatewaySubmitted,
+  settleExternalRunGatewayCall
+} from '../agent-access/run-recovery-store'
 import { pollVideoWithDreamina, submitVideoWithDreamina } from './dreamina-cli'
 import { pollVideoWithVidu, submitVideoWithVidu } from './vidu-cli'
 import { pollVideoWithQianwen, submitVideoWithQianwen } from './qianwen-web-video'
@@ -1477,6 +1483,27 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
     )
   if (inserted.changes !== 1)
     throw new GatewayError('TASK_IN_FLIGHT', '该视频任务已由另一执行实例接管，请核对原任务')
+  if (input.externalTaskId !== undefined) {
+    if (!/^[a-zA-Z0-9_:-]{1,160}$/.test(input.externalTaskId)) {
+      getDb().prepare("DELETE FROM tasks WHERE id=? AND status='submitted'").run(taskId)
+      throw new GatewayError('INVALID_INPUT', '无效的外部任务标识')
+    }
+    if (
+      !beginExternalRunGatewayCall({
+        taskId: input.externalTaskId,
+        projectId: input.projectId,
+        nodeId: input.nodeId,
+        gatewayTaskId: taskId,
+        kind: 'video.generate',
+        providerId: input.providerId,
+        modelId: input.modelId,
+        connectionDigest: generationConnectionDigest(p)
+      })
+    ) {
+      getDb().prepare("DELETE FROM tasks WHERE id=? AND status='submitted'").run(taskId)
+      throw new GatewayError('GENERATION_REJECTED', '所属外部任务已不在执行中，未提交请求')
+    }
+  }
 
   // L04：请求边界事件。本地 taskId 与（提交成功后的）upstreamTaskId 区分记录。
   emitGatewayEvent('model.request.started', '视频任务开始提交', requestDiagnostics, {
@@ -1528,6 +1555,8 @@ async function pollLoop(
       input: JSON.stringify({ ...state, upstreamTaskId: upstreamId }),
       status: 'running'
     })
+    if (input.externalTaskId)
+      markExternalRunGatewaySubmitted(input.externalTaskId, taskId, upstreamId)
     if (run.stopped) {
       markUnknown(taskId)
       await controlVideoTask(taskId, true)
@@ -1588,6 +1617,13 @@ async function pollLoop(
           DOWNLOAD_RETRY_DELAYS_MS,
           taskDiag
         )
+        if (input.externalTaskId) {
+          try {
+            settleExternalRunGatewayCall(input.externalTaskId, taskId, 'succeeded')
+          } catch {
+            // Result is committed; never turn a successful video into a paid retry.
+          }
+        }
         return
       }
       if (st.status === 'failed') throw new GatewayError('GEN_FAILED', st.error ?? '生成失败')
@@ -1595,6 +1631,8 @@ async function pollLoop(
       if (st.status === 'cancelled') {
         updateTask(taskId, { status: 'cancelled' })
         clearCancelled(taskId)
+        if (input.externalTaskId)
+          settleExternalRunGatewayCall(input.externalTaskId, taskId, 'failed', 'CANCELLED')
         emitGatewayEvent('task.state_changed', '上游任务已取消', taskDiag, {
           upstreamTaskId: upstreamId,
           status: 'cancelled',
@@ -1639,6 +1677,8 @@ async function pollLoop(
     if (!accepted && e instanceof GatewayError && e.code === 'SUBMISSION_STOPPED') {
       updateTask(taskId, { status: 'cancelled', error: msg })
       clearCancelled(taskId)
+      if (input.externalTaskId)
+        settleExternalRunGatewayCall(input.externalTaskId, taskId, 'aborted-before-dispatch', 'SUBMISSION_STOPPED')
       emitGatewayEvent('task.state_changed', '已在提交前停止', taskDiag, {
         status: 'cancelled', attributes: { state: 'cancelled', operation: 'video.generate' }
       })
@@ -1649,6 +1689,18 @@ async function pollLoop(
       (e.code === 'GEN_FAILED' || (!accepted && DEFINITIVE_CODES.includes(e.code)))
     if (definitive) updateTask(taskId, { status: 'failed', error: msg })
     else if (!(e instanceof GraphWriteInProgressError)) markUnknown(taskId)
+    if (input.externalTaskId) {
+      try {
+        settleExternalRunGatewayCall(
+          input.externalTaskId,
+          taskId,
+          definitive ? 'failed' : 'unknown',
+          e instanceof GatewayError ? e.code : 'TASK_OUTCOME_UNKNOWN'
+        )
+      } catch {
+        // Keep the task failure/unknown state authoritative even if the ledger write fails.
+      }
+    }
     clearCancelled(taskId)
     emitGatewayEvent('task.failed', '视频任务失败', taskDiag, {
       error: e,

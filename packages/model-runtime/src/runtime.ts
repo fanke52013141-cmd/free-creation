@@ -26,11 +26,13 @@ const usesLocalSession = ({ connection, adapter }: ResolvedWithAdapter): boolean
   connection.protocol === 'dreamina-cli' && adapter.id === 'dreamina-cli'
 
 const adapterFromConnection = (connection: Connection): string | null =>
-  typeof connection.metadata.adapterId === 'string'
-    ? connection.metadata.adapterId
-    : ['openai', 'openai-compatible', 'openrouter', 'anthropic', 'google', 'minimax', 'qianwen', 'volcengine', 'toapis', 'custom'].includes(connection.protocol)
-      ? 'http'
-      : connection.protocol
+  connection.protocol === 'custom-http'
+    ? 'custom-http'
+    : typeof connection.metadata.adapterId === 'string'
+      ? connection.metadata.adapterId
+      : ['openai', 'openai-compatible', 'openrouter', 'anthropic', 'google', 'minimax', 'qianwen', 'volcengine', 'toapis', 'custom'].includes(connection.protocol)
+        ? 'http'
+        : connection.protocol
 
 // The in-memory host has no DB row to fence; share generations across runtimes on that host.
 const pending = new WeakMap<RuntimePorts['validations'], Map<string, symbol>>()

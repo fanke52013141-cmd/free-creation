@@ -63,11 +63,25 @@ export const ContextSelectorSchema = z
   .strict()
 export type ContextSelector = z.infer<typeof ContextSelectorSchema>
 
+export const ProjectContextInputSchema = z
+  .object({
+    /** 是否把项目说明书带入本阶段输入。 */
+    includeBrief: z.boolean().default(true),
+    /** 选择的视觉参考锚点；只有已确认且媒体摘要校验通过的锚点才会进入输入。 */
+    anchorIds: z.array(id).max(64).default([]),
+    /** 项目上下文独立预算（字节）；与阶段总预算同时生效，超出时进入 dropped。 */
+    budgetBytes: z.number().int().min(256).max(131072).default(32768)
+  })
+  .strict()
+export type ProjectContextInput = z.infer<typeof ProjectContextInputSchema>
+
 export const StageInputsSchema = z
   .object({
     selectors: z.array(ContextSelectorSchema).min(1).max(32),
     overflow: z.enum(['fail', 'ask-human', 'summarize']).optional(),
     summarySelector: ContextSelectorSchema.optional(),
+    /** 可选：把当前项目创作档案（说明书 + 已确认锚点）经同一清单带入阶段输入。 */
+    projectContext: ProjectContextInputSchema.optional(),
     /** 阶段输入预算（字节）；与模型容量取较小值由宿主负责，此处为声明上限。 */
     budgetBytes: z.number().int().min(1024).max(1048576).default(131072)
   })
@@ -82,6 +96,15 @@ export const StageInputsSchema = z
         code: 'custom', path: ['summarySelector'],
         message: 'Summarize requires exactly one required summary selector'
       })
+    if (inputs.projectContext) {
+      const anchors = inputs.projectContext.anchorIds
+      if (new Set(anchors).size !== anchors.length)
+        context.addIssue({
+          code: 'custom',
+          path: ['projectContext', 'anchorIds'],
+          message: 'Duplicate project context anchors'
+        })
+    }
   })
 export type StageInputs = z.infer<typeof StageInputsSchema>
 

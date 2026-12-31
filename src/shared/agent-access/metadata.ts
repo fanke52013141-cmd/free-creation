@@ -28,6 +28,9 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'run.get': ['openProject'],
   'run.wait': ['openProject'],
   'run.verify': ['openProject'],
+  'run.recoveryPrecheck': ['project'],
+  'run.recover': ['project'],
+  'run.resume': ['openProject'],
   'run.cancel': ['openProject'],
   'output.get': ['openProject'],
   'canvas.history': ['openProject'],
@@ -38,6 +41,11 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'project.update': ['openProject'],
   'project.close': ['openProject'],
   'project.nodeVisibility.set': ['openProject'],
+  'project.creative.get': ['project'],
+  'project.creative.update': ['project'],
+  'project.creativeAnchor.upsert': ['project'],
+  'project.creativeAnchor.confirm': ['openProject'],
+  'project.creativeAnchor.disable': ['project'],
   'project.generationConcurrency.get': ['project'],
   'project.generationConcurrency.set': ['project'],
   'flowPlan.suggest':['openProject','stageWorkspaceV1','verifiedModel'],
@@ -137,6 +145,8 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'webSearch.run': ['savedConnection', 'networkConfirm', 'costConfirm'],
   'model.validate': ['savedConnection', 'modelDefinition', 'networkConfirm', 'costConfirm'],
   'model.definition.save': ['savedConnection'],
+  'model.customHttp.validateConfig': [],
+  'model.customHttp.importCurl': [],
   'model.binding.save': ['savedConnection', 'modelDefinition'],
   'model.binding.resolve': ['savedConnection', 'modelDefinition'],
   'provider.package.seal': ['activeLicense', 'recipientCredential'],
@@ -203,6 +213,37 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
     hint: '以 capability.list 为准，不要猜操作名'
   },
   { code: 'NOT_FOUND', meaning: '目标对象不存在', hint: '先 list/get 确认 ID' },
+  {
+    code: 'CREATIVE_REVISION_CONFLICT',
+    meaning: '项目创作档案已被其他入口更新',
+    hint: '重新调用 project.creative.get 读取最新 creativeRevision 后再提交，不要盲目覆盖'
+  },
+  { code: 'ANCHOR_NOT_FOUND', meaning: '视觉参考锚点不存在', hint: '先 project.creative.get 查看现有锚点 ID' },
+  {
+    code: 'ANCHOR_DISABLED',
+    meaning: '锚点已停用',
+    hint: '重新 proposal 为新候选锚点，确认由桌面用户完成'
+  },
+  {
+    code: 'ANCHOR_MEDIA_MISSING',
+    meaning: '锚点引用的媒体文件或索引不存在',
+    hint: '重新导入或选择当前项目内的媒体，不要继续引用已删除媒体'
+  },
+  {
+    code: 'ANCHOR_MEDIA_CHANGED',
+    meaning: '已确认锚点的媒体内容发生了变化',
+    hint: '重新 upsert 为候选锚点并请用户再次确认，不要静默沿用旧摘要'
+  },
+  {
+    code: 'ANCHOR_MEDIA_NOT_IN_PROJECT',
+    meaning: '锚点引用的媒体不属于当前项目',
+    hint: '先 media.list 确认当前项目的媒体 ID'
+  },
+  {
+    code: 'CREATIVE_ANCHOR_LIMIT',
+    meaning: '视觉参考锚点数量达到上限',
+    hint: '停用不用的锚点或删除旧候选后再添加'
+  },
   { code: 'NODE_NOT_FOUND', meaning: '画布中找不到该节点', hint: '先 graph.get 取现有 nodeId' },
   { code: 'SELECTION_LIMIT_EXCEEDED', meaning: '画布选区超过 256 个对象', hint: '缩小选区再读取；不会发送部分结果' },
   { code: 'MEDIA_NOT_FOUND', meaning: '媒体不存在或不属于该项目', hint: '先 media.list 确认归属' },
@@ -215,6 +256,11 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
   { code: 'DESKTOP_CHANGED', meaning: '请求期间活动画布或桌面宿主已切换', hint: '核验原任务是否已受理，回到目标画布后重新预览' },
   { code: 'DESKTOP_OPERATION_FAILED', meaning: '桌面未能提供可核验的操作回执', hint: '若有 taskId 先查原任务，不要重复提交' },
   { code: 'RESOURCE_BUSY', meaning: '同一项目有写入正在进行', hint: '稍后用相同幂等键重试' },
+  {
+    code: 'MANUAL_RECONCILIATION_REQUIRED',
+    meaning: '中断步骤缺少原供应商任务号，无法自动安全取回',
+    hint: '先到原供应商后台人工核对；不要重跑或新建相同生成任务，确认未受理后再决定新任务'
+  },
   {
     code: 'ACTIVE_PROJECT_REQUIRED',
     meaning: '该操作要求目标项目是当前打开的画布',
@@ -251,6 +297,21 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
     hint: '先 model.binding.save，并确保模型已验证'
   },
   {
+    code: 'UNSUPPORTED_PROTOCOL_FEATURE',
+    meaning: '该协议首版不支持这项能力或声明写法',
+    hint: 'custom-http@1 仅支持无参考图的 image.generate：固定 HTTPS JSON 同步请求或提交-轮询-取图；不支持脚本、表达式、签名、multipart、WebSocket、视频、语音、向量或图片编辑'
+  },
+  {
+    code: 'INVALID_CUSTOM_HTTP_CONFIG',
+    meaning: 'custom-http@1 声明格式无效',
+    hint: '先调用 model.customHttp.validateConfig 获取字段路径与原因，修正并重新保存连接'
+  },
+  {
+    code: 'INVALID_CURL',
+    meaning: '无法从该 cURL 提取自定义 HTTP 声明',
+    hint: '仅支持标准 -X / -H / -d / --url 与 JSON 请求体；检查引号和参数'
+  },
+  {
     code: 'MODEL_NOT_VERIFIED',
     meaning: '模型未通过能力验证',
     hint: '在 GUI 完成验证（外部不能自行验证成可用）'
@@ -284,6 +345,26 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
     code: 'PAID_RERUN_CONFIRM_REQUIRED',
     meaning: '可能计费的上游或循环体（含 single 循环）需要明确确认',
     hint: '先说明可能计费的任务和批量规模，征得用户同意后再传 confirmPaidRerun: true'
+  },
+  {
+    code: 'RECOVERY_INPUT_UNAVAILABLE',
+    meaning: '原任务使用了临时输入，或已完成步骤的输出没有保存，无法安全重建续跑所需输入',
+    hint: '不要重放原任务；按最新图版本重新创建任务，或先补齐并保存上游输出'
+  },
+  {
+    code: 'RECOVERY_REVISION_CONFLICT',
+    meaning: '任务的恢复修订号已变化，旧客户端持有的续跑凭据过期',
+    hint: '重新调用 run.recoveryPrecheck，使用最新 recoveryRevision 与 expectedGraphVersion 后再试'
+  },
+  {
+    code: 'ORIGINAL_TASK_PENDING',
+    meaning: '原供应商任务仍在处理中，当前不能重新提交该步骤',
+    hint: '等待原任务完成后再次调用 run.resume（同一 taskId 只会接续原回执，不会重复提交）'
+  },
+  {
+    code: 'RUN_NOT_RESUMABLE',
+    meaning: '只有失败或已取消的原任务可以安全续跑',
+    hint: '运行中的任务用 run.get / run.wait 查询；已完成任务无需续跑'
   },
   {
     code: 'PATCH_REFERENCE_INVALID',

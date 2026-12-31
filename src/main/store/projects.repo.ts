@@ -33,6 +33,11 @@ import {
 } from '../../shared/workspace-profile'
 import { remapMediaReferences } from '../../shared/media-reference-remap'
 import {
+  emptyProjectCreativeProfile,
+  normalizeProjectCreativeProfile,
+  type ProjectCreativeProfile
+} from '../../shared/project-creative'
+import {
   GraphVersionConflictError,
   GraphWriteInProgressError
 } from '../../shared/graph-snapshot-sync'
@@ -50,6 +55,15 @@ interface ProjectRow {
   last_operated_at: number | null
   cover_media_id: string | null
   graph_version: number
+}
+
+export class ProjectCreativeRevisionConflictError extends Error {
+  constructor(
+    readonly expectedRevision: number,
+    readonly actualRevision: number
+  ) {
+    super('CREATIVE_REVISION_CONFLICT')
+  }
 }
 
 function rowToMeta(row: ProjectRow): ProjectMeta {
@@ -386,6 +400,56 @@ export function saveWorkspaceProfile(id: string, value: WorkspaceProfile): Proje
       getDb().prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, id)
     })
     return getProject(id)
+  } finally {
+    releaseLock()
+  }
+}
+
+/**
+ * 保存项目创作档案：与画布保存共用同一项目写锁、临时文件/原子替换与回读核对，
+ * 但只推进档案自己的 creativeRevision，不推进 graphVersion。
+ */
+export function saveProjectCreativeProfile(
+  id: string,
+  expectedRevision: number,
+  update: (current: ProjectCreativeProfile) => ProjectCreativeProfile
+): { meta: ProjectMeta; profile: ProjectCreativeProfile } | null {
+  if (!getProject(id)) return null
+  const releaseLock = acquireProjectWriteLock(id)
+  try {
+    const loaded = readProjectSnapshot(id)
+    if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
+    const file = loaded.file
+    const current =
+      normalizeProjectCreativeProfile(file.creativeProfile) ?? emptyProjectCreativeProfile()
+    if (current.revision !== expectedRevision) {
+      throw new ProjectCreativeRevisionConflictError(expectedRevision, current.revision)
+    }
+    const draft = update(current)
+    const now = Date.now()
+    const next = normalizeProjectCreativeProfile({
+      ...draft,
+      schemaVersion: 1,
+      revision: current.revision + 1,
+      updatedAt: now
+    })
+    if (!next) throw new Error('PROJECT_CREATIVE_INVALID')
+    file.creativeProfile = next
+    file.meta = { ...file.meta, updatedAt: now }
+    writeProjectSnapshot(id, file, loaded.fromBackup, () => {
+      getDb().prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, id)
+    })
+    // 回读核对：确保落盘内容确为新修订且图版本未被档案写入推进。
+    const written = JSON.parse(readFileSync(projectJsonPath(id), 'utf-8')) as ProjectFile
+    if (
+      written.creativeProfile?.revision !== next.revision ||
+      written.meta.graphVersion !== file.meta.graphVersion
+    ) {
+      throw new Error('PROJECT_CREATIVE_READBACK_FAILED')
+    }
+    const meta = getProject(id)
+    if (!meta) return null
+    return { meta, profile: next }
   } finally {
     releaseLock()
   }
@@ -738,6 +802,9 @@ export function openProject(id: string): ProjectFile | null {
   // 没有 workspaceProfile 的旧项目保持 undefined（= 显示全部当前可创建节点）。
   if (file.workspaceProfile !== undefined) {
     file.workspaceProfile = normalizeWorkspaceProfile(file.workspaceProfile) ?? defaultWorkspaceProfile()
+  }
+  if (file.creativeProfile !== undefined) {
+    file.creativeProfile = normalizeProjectCreativeProfile(file.creativeProfile) ?? emptyProjectCreativeProfile()
   }
   // graphVersion 以 project.json 为准：json 是图数据的唯一事实源。外部写入
   // （CLI / 脚本 / 手工迁移）只改 json 不动 SQLite；若用 DB 的旧版本号打开，
@@ -1105,6 +1172,10 @@ function saveProjectUnlocked(input: {
   if (file.workspaceProfile !== undefined) {
     file.workspaceProfile =
       normalizeWorkspaceProfile(file.workspaceProfile) ?? defaultWorkspaceProfile()
+  }
+  if (file.creativeProfile !== undefined) {
+    file.creativeProfile =
+      normalizeProjectCreativeProfile(file.creativeProfile) ?? emptyProjectCreativeProfile()
   }
   if (input.graph) {
     file.nodes = input.graph.nodes as ProjectFile['nodes']

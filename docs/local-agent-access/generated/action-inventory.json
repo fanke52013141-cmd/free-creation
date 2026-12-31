@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 264,
+    "ipcChannels": 269,
     "canvasActions": 50,
-    "externalOperations": 242
+    "externalOperations": 252
   },
   "totals": {
-    "actions": 314,
+    "actions": 319,
     "byPhase": {
-      "external": 253,
+      "external": 258,
       "excluded": 61
     }
   },
@@ -450,6 +450,55 @@
       "external": [
         "project.rename",
         "project.update"
+      ]
+    },
+    "ipc.project.creativeGet": {
+      "label": "读取创作档案",
+      "channel": "project:creative:get",
+      "gui": "项目创作档案弹窗",
+      "phase": "external",
+      "external": [
+        "project.creative.get"
+      ],
+      "note": "读写同一结构化档案与派生 Markdown；已确认锚点核对媒体摘要，不记录正文、备注或媒体内容"
+    },
+    "ipc.project.creativeUpdate": {
+      "label": "保存项目说明书",
+      "channel": "project:creative:update",
+      "gui": "项目创作档案弹窗",
+      "phase": "external",
+      "external": [
+        "project.creative.update"
+      ],
+      "note": "按 expectedCreativeRevision 防覆盖，只推进 creativeRevision，不推进 graphVersion"
+    },
+    "ipc.project.creativeAnchorUpsert": {
+      "label": "添加或修改候选锚点",
+      "channel": "project:creative:anchor-upsert",
+      "gui": "项目创作档案弹窗",
+      "phase": "external",
+      "external": [
+        "project.creativeAnchor.upsert"
+      ],
+      "note": "只产生候选锚点；修改已确认锚点退回候选并清空摘要"
+    },
+    "ipc.project.creativeAnchorConfirm": {
+      "label": "确认视觉参考锚点",
+      "channel": "project:creative:anchor-confirm",
+      "gui": "项目创作档案弹窗",
+      "phase": "external",
+      "external": [
+        "project.creativeAnchor.confirm"
+      ],
+      "note": "GUI 点击即用户确认；外部入口必须经桌面 confirm-sensitive 真人确认，绑定当前媒体 SHA-256"
+    },
+    "ipc.project.creativeAnchorDisable": {
+      "label": "停用视觉参考锚点",
+      "channel": "project:creative:anchor-disable",
+      "gui": "项目创作档案弹窗",
+      "phase": "external",
+      "external": [
+        "project.creativeAnchor.disable"
       ]
     },
     "ipc.project.remove": {
@@ -1418,9 +1467,11 @@
       "gui": "模型设置",
       "phase": "external",
       "external": [
-        "model.connection.save"
+        "model.connection.save",
+        "model.customHttp.validateConfig",
+        "model.customHttp.importCurl"
       ],
-      "note": "复用 GUI 的 saveConnection；支持原生 Vidu CLI Token 连接和即梦 CLI 登录态（不伪造 API Key）。明文不回传；真实连接与账号身份变化清除旧验证及绑定，迁移连接不以旧缓存覆盖显式保存。"
+      "note": "复用 GUI 的 saveConnection；支持原生 Vidu CLI Token 连接和即梦 CLI 登录态（不伪造 API Key），并支持 custom-http@1 声明式映射（仅文生图 image.generate，保存前后可经两个离线辅助操作校验声明与提取 cURL 草稿，密钥不回显）。明文不回传；真实连接与账号身份变化清除旧验证及绑定，迁移连接不以旧缓存覆盖显式保存；声明式映射内容变化同样清除旧验证及绑定。"
     },
     "ipc.models.definitions": {
       "label": "模型定义列表",
@@ -2026,9 +2077,12 @@
       "external": [
         "run.get",
         "run.wait",
-        "run.verify"
+        "run.verify",
+        "run.recoveryPrecheck",
+        "run.recover",
+        "run.resume"
       ],
-      "note": "任务终态只由宿主报告回填。run.wait 等待不重放，run.verify 只读核验保存后的任务产物，不调用模型。"
+      "note": "任务终态只由宿主报告回填。run.wait 等待不重放，run.verify 只读核验保存后的任务产物，不调用模型。run.recoveryPrecheck 只读检查执行台账、不联网不写库；run.recover 只查询原供应商任务并取回已生成结果/素材，绝不发起新生成，缺少原任务号时返回 MANUAL_RECONCILIATION_REQUIRED。run.resume 只续跑失败/取消的原任务：沿用原 taskId 增 attempt，跳过已成功且有持久输出的步骤并复用其输出，先按原任务号取回/只轮询原回执，需最新图版本、恢复修订号与付费确认；临时输入无法重建返回 RECOVERY_INPUT_UNAVAILABLE。"
     },
     "canvas.model.catalog": {
       "label": "模型设置页读取本地模型与能力验证状态",

@@ -126,6 +126,7 @@ import {
   runWorkflowForNodes,
   previewWorkflowInputs,
   runNodeManually,
+  assertResumeInputsAvailable,
   cancelFlowCommandExecution,
   workflowPaidReruns
 } from '../engine/executor'
@@ -1355,6 +1356,8 @@ export function CanvasEditor({
                   getGraphVersion: identifyCanvas
                 }
                 assertWholeCanvasAdmission(plan, admission)
+                if (request.resumeCompletedNodeIds !== undefined)
+                  assertResumeInputsAvailable(editor, plan.graph, request.resumeCompletedNodeIds)
                 const taskId = request.taskId
                 const task = registerDesktopTask(project.id, taskId, true)
                 if (!task) throw new Error('TASK_ALREADY_RUNNING')
@@ -1367,7 +1370,9 @@ export function CanvasEditor({
                 }
                 report('running')
                 const result = runAdmittedWholeCanvas(editor, project.id, useGatewayStore.getState().providers,
-                  { ...admission, abortSignal: task.signal, onExternalCommit: evidence.record }, plan)
+                  { ...admission, abortSignal: task.signal, onExternalCommit: evidence.record, externalTaskId: taskId,
+                    ...(request.resumeCompletedNodeIds !== undefined
+                      ? { resumeCompletedNodeIds: request.resumeCompletedNodeIds } : {}) }, plan)
                 reply(true)
                 void (async () => {
                   try {
@@ -1392,7 +1397,8 @@ export function CanvasEditor({
                 const code = error instanceof Error ? error.message : ''
                 reply(false, { errorCode: [
                   'REVISION_CONFLICT', 'WORKFLOW_CYCLE', 'INVALID_WORKFLOW_SCOPE', 'REQUEST_EXPIRED',
-                  'EMPTY_CANVAS', 'TASK_ALREADY_RUNNING', 'ENGINE_BUSY', 'INVALID_INPUT'
+                  'EMPTY_CANVAS', 'TASK_ALREADY_RUNNING', 'ENGINE_BUSY', 'INVALID_INPUT',
+                  'RECOVERY_INPUT_UNAVAILABLE'
                 ].includes(code) ? code : 'CANVAS_NOT_READY' })
               }
               return
@@ -2159,6 +2165,18 @@ export function CanvasEditor({
                 replyFail('NODE_NOT_FOUND', missing[0])
                 return
               }
+              if (request.resumeCompletedNodeIds !== undefined) {
+                try {
+                  assertResumeInputsAvailable(editor, executeGraph, request.resumeCompletedNodeIds)
+                } catch (error) {
+                  replyFail(
+                    error instanceof Error && error.message === 'RECOVERY_INPUT_UNAVAILABLE'
+                      ? 'RECOVERY_INPUT_UNAVAILABLE'
+                      : 'CANVAS_NOT_READY'
+                  )
+                  return
+                }
+              }
               const rerunPaid = workflowPaidReruns(executeGraph, executeNodeIds, executeMode)
               if (rerunPaid.length > 0 && !request.confirmPaidRerun) {
                 replyFail('PAID_RERUN_CONFIRM_REQUIRED', `upstream=${rerunPaid.length}`)
@@ -2194,6 +2212,9 @@ export function CanvasEditor({
                   let failureReason: string | undefined
                   let backgroundSaved = false
                   if (executeMode === 'single') {
+                    if (request.resumeCompletedNodeIds?.includes(executeNodeIds[0] as string)) {
+                      outcome = 'completed'
+                    } else {
                     const result = await runNodeManually(
                       editor,
                       project.id,
@@ -2204,13 +2225,14 @@ export function CanvasEditor({
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
                       { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal,
-                        onBackgroundGenerationCommitted: () => { backgroundSaved = true } }
+                        externalTaskId: taskId, onBackgroundGenerationCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
                     else if (result.cancelled || task.signal.aborted) outcome = 'cancelled'
                     else {
                       outcome = 'failed'
                       failureReason = result.reason ?? '节点未执行'
+                    }
                     }
                   } else {
                     const result = await runWorkflowForNodes(
@@ -2219,7 +2241,9 @@ export function CanvasEditor({
                       // 同上：执行时新鲜读取，避免闭包陈旧 providers。
                       useGatewayStore.getState().providers,
                       executeNodeIds as TLShapeId[],
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal }
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal, externalTaskId: taskId,
+                        ...(request.resumeCompletedNodeIds !== undefined
+                          ? { resumeCompletedNodeIds: request.resumeCompletedNodeIds } : {}) }
                     )
                     if (result === 'cancelled' || (result !== 'completed' && task.signal.aborted))
                       outcome = 'cancelled'

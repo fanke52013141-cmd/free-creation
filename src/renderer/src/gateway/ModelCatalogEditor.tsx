@@ -25,6 +25,8 @@ import { useConfirmStore } from '../stores/confirm'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
 import { ChatModelAdvanced } from './ChatModelAdvanced'
+import { customHttpConfigIssues, type CustomHttpDeclaration } from '../../../shared/custom-http'
+import { importCustomHttpCurl } from '../../../shared/custom-http-curl'
 import './ModelCatalogEditor.css'
 
 type Category = 'text' | 'image' | 'video' | 'speech' | 'clone' | 'design'
@@ -48,6 +50,7 @@ const operationLabels: Partial<Record<ModelOperation, string>> = {
 const protocolOptions: Array<{ value: Connection['protocol']; label: string }> = [
   { value: 'vidu-cli', label: 'Vidu（本机 CLI）' },
   { value: 'dreamina-cli', label: '即梦（本机 CLI）' },
+  { value: 'custom-http', label: '自定义 HTTP（声明式映射，仅文生图）' },
   { value: 'openai-compatible', label: 'OpenAI 兼容（中转站 / 自定义）' }, { value: 'openai', label: 'OpenAI 官方' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'google', label: 'Google Gemini' }, { value: 'anthropic', label: 'Anthropic Claude' }, { value: 'minimax', label: 'MiniMax' }, { value: 'qianwen', label: '千问 AI 平台（语音）' }, { value: 'volcengine', label: '火山引擎 / 豆包' }, { value: 'toapis', label: 'ToAPIs' }, { value: 'custom', label: '其他自定义协议' }
 ]
 const uuid = (): string => crypto.randomUUID()
@@ -76,7 +79,20 @@ const qianwenSupportedOps = (id: string, ops: readonly ModelOperation[]): ModelO
 const makeQianwenCapabilities = (ops: readonly ModelOperation[]): Capability[] =>
   ops.map((operation) => ({ operation, asynchronous: operation !== 'speech.synthesize', streaming: false, acceptedAssetKinds: [], producedAssetKinds: [], controls: {} }))
 
-type ListedConnection = Pick<Connection, 'id' | 'name' | 'protocol' | 'baseUrl'>
+const CUSTOM_HTTP_SAMPLE = JSON.stringify({
+  protocol: 'custom-http@1',
+  mode: 'sync',
+  auth: { type: 'bearer' },
+  requestTimeoutMs: 120000,
+  request: {
+    method: 'POST',
+    path: '/v1/images/generations',
+    body: { model: '{{model}}', prompt: '{{prompt}}', size: '{{size}}', n: 1 }
+  },
+  response: { image: { path: 'data[0].url', encoding: 'auto' } }
+}, null, 2)
+
+type ListedConnection = Pick<Connection, 'id' | 'name' | 'protocol' | 'baseUrl' | 'metadata'>
 export function ModelCatalogEditor({
   requestedConnection,
   onCatalogSaved,
@@ -93,6 +109,9 @@ export function ModelCatalogEditor({
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [protocol, setProtocol] = useState<Connection['protocol']>('openai-compatible')
+  const [customHttpText, setCustomHttpText] = useState('')
+  const [curlText, setCurlText] = useState('')
+  const [curlWarnings, setCurlWarnings] = useState<string[]>([])
   const [editingModelId, setEditingModelId] = useState('')
   const [modelFormOpen, setModelFormOpen] = useState(false)
   const [modelId, setModelId] = useState('')
@@ -143,6 +162,13 @@ export function ModelCatalogEditor({
     setConnectionName(connection?.name ?? '')
     setBaseUrl(connection?.baseUrl ?? 'https://api.openai.com/v1')
     setProtocol(connection?.protocol ?? 'openai-compatible')
+    setCustomHttpText(
+      connection?.protocol === 'custom-http' && connection.metadata?.customHttp
+        ? JSON.stringify(connection.metadata.customHttp, null, 2)
+        : connection?.protocol === 'custom-http' ? CUSTOM_HTTP_SAMPLE : ''
+    )
+    setCurlText('')
+    setCurlWarnings([])
     setApiKey('')
     setCliStatus('')
     setDiscovered([])
@@ -166,7 +192,7 @@ export function ModelCatalogEditor({
         setPhase('error')
         return
       }
-      const listed = connections.data.map(({ id, name, protocol, baseUrl }) => ({ id, name, protocol, baseUrl }))
+      const listed = connections.data.map(({ id, name, protocol, baseUrl, metadata }) => ({ id, name, protocol, baseUrl, metadata }))
       setConnections(listed)
       setModels(definitions.data)
       if (revision === connectionRevision.current) {
@@ -230,8 +256,17 @@ export function ModelCatalogEditor({
     setApiKey('')
     setDiscovered([])
     setCliStatus('')
+    setCurlText('')
+    setCurlWarnings([])
     resetModel()
     setProtocol(next)
+    if (next === 'custom-http') {
+      setCategory('image')
+      setImageEdit(false)
+      setCustomHttpText(CUSTOM_HTTP_SAMPLE)
+      return
+    }
+    setCustomHttpText('')
     if (next === 'vidu-cli') {
       setBaseUrl(VIDU_BASE_URL)
       setConnectionName('Vidu')
@@ -290,9 +325,26 @@ export function ModelCatalogEditor({
     if (!connectionName.trim() || !baseUrl.trim()) return toast('请填写连接名称和 API 地址')
     if (!connectionId && protocol !== 'dreamina-cli' && !isRelayImageBase(baseUrl) && !apiKey.trim())
       return toast(protocol === 'vidu-cli' ? '请填写 Vidu Token' : '新连接必须填写 API Key')
+    let metadata: Record<string, unknown> | undefined
+    if (protocol === 'custom-http' || currentConnection?.metadata?.customHttp !== undefined) {
+      metadata = { ...(currentConnection?.metadata ?? {}) }
+      if (protocol === 'custom-http') {
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(customHttpText)
+        } catch {
+          return toast('声明式映射不是有效 JSON，请修正后再保存')
+        }
+        const issues = customHttpConfigIssues(parsed)
+        if (issues.length) return toast(`${issues[0]!.code}：${issues[0]!.path} · ${issues[0]!.message}`)
+        metadata.customHttp = parsed as CustomHttpDeclaration
+      } else {
+        delete metadata.customHttp
+      }
+    }
     if (!start()) return
     try {
-      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: isRelayImageBase(baseUrl) ? undefined : apiKey.trim() || undefined, protocol })
+      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: isRelayImageBase(baseUrl) ? undefined : apiKey.trim() || undefined, protocol, ...(metadata ? { metadata: metadata as never } : {}) })
       if (!result.ok) return toast('保存连接失败：' + result.error.message)
       chooseConnection(result.data)
       await Promise.all([refresh(), useGatewayStore.getState().load(true)])
@@ -302,6 +354,19 @@ export function ModelCatalogEditor({
       toast('保存连接结果未确认，请重新读取后核对。')
     } finally {
       finish()
+    }
+  }
+  const extractCurl = (): void => {
+    if (!curlText.trim()) return toast('请先粘贴一条生图请求的 cURL')
+    try {
+      const imported = importCustomHttpCurl(curlText)
+      setBaseUrl(imported.baseUrl)
+      setCustomHttpText(JSON.stringify(imported.declaration, null, 2))
+      if (imported.secret) setApiKey(imported.secret)
+      setCurlWarnings(imported.warnings)
+      toast(imported.secretDetected ? '已提取声明草稿并剥离密钥，密钥仅填入上方密码框' : '已提取声明草稿；未识别到鉴权凭据，请手动填写 API Key')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '无法解析该 cURL')
     }
   }
   const deleteConnection = async (): Promise<void> => {
@@ -339,14 +404,16 @@ export function ModelCatalogEditor({
     if (category === 'text' && protocol !== 'qianwen' && !checkedControls.success) return toast(checkedControls.error.issues[0].message)
     const capabilities = relayImage ? [relayImageCapability()] : selectedCliModel
       ? cliMediaCapabilities(selectedCliModel)
-      : protocol === 'qianwen'
+      : protocol === 'custom-http'
+        ? [{ operation: 'image.generate' as const, asynchronous: false, streaming: false, acceptedAssetKinds: [], producedAssetKinds: [], controls: {} }]
+        : protocol === 'qianwen'
         ? makeQianwenCapabilities(effectiveQianwenOps)
         : makeCapabilities(category, imageEdit, imageInput, audioInput).map(capability =>
           capability.operation === 'text.generate'
             ? { ...capability, streaming, controls: { chat: advanced as unknown as Capability['controls'][string] } }
             : capability
         )
-    const categoryMeta: Category = protocol === 'qianwen'
+    const categoryMeta: Category = protocol === 'custom-http' ? 'image' : protocol === 'qianwen'
       ? (effectiveQianwenOps.includes('speech.synthesize') ? 'speech' : effectiveQianwenOps.includes('voice.clone') ? 'clone' : 'design')
       : category
     if (!start()) return
@@ -425,7 +492,9 @@ export function ModelCatalogEditor({
     const includesVoiceClone = operations.includes('voice.clone')
     const includesImageInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
     const includesAudioInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
-    const confirmationMessage = protocol === 'qianwen'
+    const confirmationMessage = protocol === 'custom-http'
+      ? '将按已保存的 custom-http@1 声明向该模型发起一次真实文生图验证（供应商可能计费；异步任务最长等待约 180 秒），并下载校验返回图片；测试图片不会保存到项目。验证通过前，该模型不会开放给节点或外部 Agent。'
+      : protocol === 'qianwen'
       ? [
           `千问 ${model.modelId} 将发起真实请求：${operations.map((op) => operationLabels[op] ?? op).join('、')}。`,
           operations.includes('speech.synthesize')
@@ -556,7 +625,7 @@ export function ModelCatalogEditor({
   }
   const options = categories.find((x) => x.value === category)!
   const effectiveQianwenOps = qianwenSupportedOps(modelId, qianwenOps)
-  const declaredOperations: ModelOperation[] = protocol === 'qianwen' ? effectiveQianwenOps : relayImage ? ['image.generate'] : selectedCliModel?.operations ?? options.operations.filter(
+  const declaredOperations: ModelOperation[] = protocol === 'custom-http' ? ['image.generate'] : protocol === 'qianwen' ? effectiveQianwenOps : relayImage ? ['image.generate'] : selectedCliModel?.operations ?? options.operations.filter(
     (operation) => category !== 'image' || imageEdit || operation !== 'image.edit'
   )
   const statusMessage = <>
@@ -590,7 +659,6 @@ export function ModelCatalogEditor({
                     <option value="https://service.vidu.com">https://service.vidu.com</option>
                   </AppSelect>
                 : <input className="gw-input" disabled={!canEdit} value={baseUrl} placeholder={protocol === 'qianwen' ? QIANWEN_DEFAULT_BASE_URL : 'https://api.example.com/v1'} onChange={(e) => setBaseUrl(e.target.value)} />}
-
             </label>
             <label className="wide">
               <span>{protocol === 'vidu-cli' ? 'Vidu Token' : 'API Key'}</span>
@@ -600,6 +668,32 @@ export function ModelCatalogEditor({
             </label>
           </>}
         </div>
+        {protocol === 'custom-http' && <div className="gw-custom-http" style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+          <label>
+            <span className="gw-label">声明式映射（custom-http@1 · 仅文生图）</span>
+            <textarea className="gw-input" rows={12} spellCheck={false} disabled={!canEdit} value={customHttpText}
+              aria-label="自定义 HTTP 声明式映射 JSON"
+              onChange={(e) => setCustomHttpText(e.target.value)}
+              style={{ width: '100%', fontFamily: 'monospace', resize: 'vertical' }} />
+          </label>
+          <p className="gw-capability" style={{ margin: 0 }}>
+            支持 HTTPS JSON 同步请求和异步轮询。可用占位符 {'{{prompt}}'} / {'{{model}}'} / {'{{size}}'} / {'{{aspectRatio}}'}（轮询路径用 {'{{taskId}}'}）。保存后需验证生图，可能产生费用。
+          </p>
+          <label>
+            <span className="gw-label">从 cURL 提取草稿（本地解析，不执行命令）</span>
+            <textarea className="gw-input" rows={4} spellCheck={false} disabled={!canEdit} value={curlText}
+              placeholder="curl -X POST 'https://api.example.com/v1/images/generations' -H 'Authorization: Bearer ...' -H 'Content-Type: application/json' -d '{&quot;model&quot;:&quot;...&quot;,&quot;prompt&quot;:&quot;...&quot;}'"
+              onChange={(e) => setCurlText(e.target.value)}
+              style={{ width: '100%', fontFamily: 'monospace', resize: 'vertical' }} />
+          </label>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button type="button" className="btn-ghost small" disabled={!canEdit || !curlText.trim()} onClick={extractCurl}>提取到上方映射</button>
+            <span className="gw-capability">提取会剥离鉴权头、Cookie 和疑似密钥字段；密钥只填入上方本地密码框。</span>
+          </div>
+          {curlWarnings.length > 0 && <ul className="gw-capability" style={{ margin: 0 }}>
+            {curlWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+          </ul>}
+        </div>}
         {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={!canEdit} onSessionChange={() => setCliStatus('')} />}
         {cliStatus && <p role="status" className="gw-capability">{cliStatus}（仅检测连接，不验证生成能力）</p>}
       </section>
@@ -653,7 +747,10 @@ export function ModelCatalogEditor({
               )}
             </div>
           )}
-          {!cli && !relayImage && protocol !== 'qianwen' && <>
+          {protocol === 'custom-http' && <p className="gw-capability" style={{ gridColumn: '1 / -1', margin: 0 }}>
+            仅支持文生图。模型 ID 对应 {'{{model}}'}。
+          </p>}
+          {!cli && !relayImage && protocol !== 'qianwen' && protocol !== 'custom-http' && <>
             <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
             {category === 'text' && <ChatModelAdvanced key={editingModelId ?? 'new'}
               value={{ imageInput, audioInput, streaming, controls: advanced }}

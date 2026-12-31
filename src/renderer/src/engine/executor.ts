@@ -58,7 +58,7 @@ import { operationPatchViolation } from '@shared/engine/node-invariants'
 import { currentNodeFingerprint, fingerprintNodeInputs, scopedCommandTopology } from './resultFreshness'
 import { useAppStore } from '../stores/app'
 import { recipeParams } from '@shared/artifact-recipe'
-import { recipeGateway } from './recipeGateway'
+import { recipeGateway, withExternalRunGateway } from './recipeGateway'
 import { runCodeTransform } from './codeRuntime'
 import { getNodeType } from '../nodes/registry'
 import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
@@ -162,6 +162,8 @@ interface WorkflowContext {
   usedWorkflowInputs?: Set<string>
   controlledRequestId?: string
   command?: NodeCommandRunOptions
+  /** 当前工作流所属外部 Run 任务 ID；主进程只把它用于断点台账，不进入普通诊断正文。 */
+  externalTaskId?: string
   taskId?: string
   editor: Editor
   projectId: string
@@ -390,6 +392,34 @@ function clearRunControls(control: RunControl): void {
   activeWorkflow = undefined
   useEngineStore.setState({ stop: null, pause: null, resume: null })
   useEngineStore.getState().endRun()
+}
+
+function reportExternalNodeResult(
+  ctx: WorkflowContext,
+  nodeId: string,
+  result: NodeExecutionResult
+): void {
+  if (!ctx.externalTaskId || typeof window === 'undefined') return
+  if (result.waiting || result.agentContinuationReceipt) return
+  const status =
+    result.status === 'done'
+      ? 'succeeded'
+      : result.status === 'failed'
+        ? 'failed'
+        : ctx.token.cancelled
+          ? 'aborted-before-dispatch'
+          : 'skipped'
+  try {
+    window.api.reportLocalAgentStep?.({
+      taskId: ctx.externalTaskId,
+      projectId: ctx.projectId,
+      nodeId,
+      status,
+      ...(status === 'failed' ? { errorCode: 'NODE_FAILED' } : {})
+    })
+  } catch {
+    // Progress reporting must not interrupt node execution.
+  }
 }
 
 function executionGateway(
@@ -1148,7 +1178,7 @@ async function invokeExecutor(
       record.target = target
       writeRunRecord(ctx, id, record)
     },
-    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, (code, imageReceipt, savedPrefix) => {
+    gateway: recipeGateway(withExternalRunGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, (code, imageReceipt, savedPrefix) => {
       if (code === 'GENERATION_QUEUE_CANCELLED' && !ctx.token.cancelled) ctx.checkDispatch?.(true)
       ctx.onKnownOutcome?.(code, imageReceipt && node.type === 'image-gen' ? node.id : undefined, savedPrefix)
     }, ctx.ownsNode, ctx.checkDispatch, {
@@ -1178,7 +1208,7 @@ async function invokeExecutor(
           writeRunRecord(ctx, id, { ...running, estimateDurationMs: durationMs })
         }).catch(() => undefined)
       }
-    }, ctx.compositeRunContext, ctx.recoveryOnlyImageNode === node.id), (request) => {
+    }, ctx.compositeRunContext, ctx.recoveryOnlyImageNode === node.id), ctx.externalTaskId), (request) => {
       submittedRecipe = request
     }),
     runCode: (source, args) => runCodeTransform(source, args),
@@ -2758,6 +2788,43 @@ function seedPersistedOutputs(
 }
 
 /**
+ * 安全续跑前置核对：已成功步骤必须能在当前画布找到可投影的持久输出，
+ * 且不能位于循环体内（循环体整体重算，无法只跳过其中一步）。只读，不写画布。
+ */
+export function assertResumeInputsAvailable(
+  editor: Editor,
+  graph: ReturnType<typeof deriveGraph>,
+  completedIds: readonly string[]
+): void {
+  if (completedIds.length === 0) return
+  const compiled = compileIterationGraph(graph)
+  const bodyIds = compiled.bodyIds
+  const runId = 'resume-check'
+  for (const id of new Set(completedIds)) {
+    if (bodyIds.has(id)) throw new Error('RECOVERY_INPUT_UNAVAILABLE')
+    const node = graph.nodes.find((candidate) => candidate.id === id)
+    const shape = node ? editor.getShape<NodeCardShape>(id as TLShapeId) : undefined
+    if (!node || !shape) throw new Error('RECOVERY_INPUT_UNAVAILABLE')
+    const projected = buildOutputPackets(node, projectNodeOutputs(shape), runId)
+    const status = readStoredNodeRunStatus(shape.meta?.nodeRun)
+    if (projected.errors.length > 0 || (Object.keys(projected.value).length === 0 && status !== 'success'))
+      throw new Error('RECOVERY_INPUT_UNAVAILABLE')
+  }
+}
+
+function seedResumeOutputs(ctx: WorkflowContext, completedIds: readonly string[]): Set<string> {
+  const completed = new Set(completedIds)
+  if (completed.size === 0) return completed
+  for (const id of completed)
+    if (ctx.plan?.bodyIds.has(id)) throw new Error('RECOVERY_INPUT_UNAVAILABLE')
+  const nodes = ctx.graph.nodes.filter((node) => completed.has(node.id))
+  if (nodes.length !== completed.size) throw new Error('RECOVERY_INPUT_UNAVAILABLE')
+  seedPersistedOutputs(ctx, nodes)
+  if (nodes.some((node) => !ctx.outputs.has(node.id))) throw new Error('RECOVERY_INPUT_UNAVAILABLE')
+  return completed
+}
+
+/**
  * 执行单个节点的统一入口。
  *
  * 卡片内“生成”必须经由本函数，而非直接调用网关：它会以当前画布中的真实连线
@@ -2931,7 +2998,8 @@ export async function runNodeManually(
     contextMaterial,
     expectedAgentResume,
     expectedMethodStart,
-    workflowInputs: inputOptions
+    workflowInputs: inputOptions,
+    externalTaskId: inputOptions?.externalTaskId
   }
   emitWorkflowEvent('workflow.started', '手动运行单个节点', ctx)
   const runSubflow = (request: SubflowRequest): Promise<Record<string, ContractOutputs>> =>
@@ -2974,6 +3042,7 @@ export async function runNodeManually(
     }
   }
 
+  reportExternalNodeResult(ctx, nodeId, result)
   const label = `${backgroundProjectName ? `「${backgroundProjectName}」` : ''}${node.title || node.type}`
   if (result.status === 'done') {
     const partial = node.type === 'composite' &&
@@ -3182,6 +3251,18 @@ async function runCanvasSchedule(
   const runOne = async (node: CanvasNode): Promise<NodeExecutionResult | null> => {
     await waitForResume(ctx.token)
     if (ctx.token.cancelled) return null
+    if (ctx.workflowInputs?.resumeCompletedNodeIds?.includes(node.id)) {
+      if (!ctx.outputs.has(node.id)) {
+        roots.set(node.id, [node.id])
+        store.addError(node.title || node.type, '已完成步骤的输出不可用，未重新执行', {
+          nodeId: node.id, phase: 'input', kind: 'review', rootCauseIds: [node.id]
+        })
+        return null
+      }
+      // 台账已确认成功且输出已复用：只推进进度，不再发起任何模型/供应商调用。
+      store.nodeDone()
+      return null
+    }
     store.setCurrent(node.title || node.type, node.id)
     const ancestors = [...new Set([
       ...(plan.incoming.get(node.id) ?? []),
@@ -3207,6 +3288,18 @@ async function runCanvasSchedule(
           status: 'skipped', startedAt: Date.now(), inputs: {}, rootCauseIds: ancestors
         }, 'skipped', { error: { phase: 'input', reason } })
       }
+      if (ctx.externalTaskId && typeof window !== 'undefined') {
+        try {
+          window.api.reportLocalAgentStep?.({
+            taskId: ctx.externalTaskId,
+            projectId: ctx.projectId,
+            nodeId: node.id,
+            status: 'skipped'
+          })
+        } catch {
+          // Best-effort progress only.
+        }
+      }
       return null
     }
     const previous = readNodeRunRecord(ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)?.meta?.nodeRun)
@@ -3218,6 +3311,7 @@ async function runCanvasSchedule(
       return null
     }
     const result = await executeNodeOnce(ctx, node, runSubflow)
+    reportExternalNodeResult(ctx, node.id, result)
     if (result.waiting) {
       useEngineStore.setState({ lastWait: { nodeId: node.id, label: node.title || node.type } })
       return result
@@ -3274,7 +3368,13 @@ export async function runWorkflow(
   const order = compiled.order
   if (compiled.invalidScope) return toast(compiled.invalidScope)
   if (!order) return toast('工作流存在循环连线，无法执行')
-  if (graph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
+  const resumeIds = inputOptions?.resumeCompletedNodeIds
+  const resumeMode = resumeIds !== undefined
+  const resumeFilter = new Set(resumeIds ?? [])
+  const preflightGraph = resumeFilter.size > 0
+    ? { ...graph, nodes: graph.nodes.filter((node) => !resumeFilter.has(node.id)) }
+    : graph
+  if (preflightGraph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
     return toast('请在节点设置中选择决策模型。')
   const token = createRunControl()
   registerRunControls(token)
@@ -3282,7 +3382,7 @@ export async function runWorkflow(
   try {
     if (token.cancelled) return 'cancelled'
     const imagePreflight = preflightWorkflowImageModels(
-      graph, providers, executionGateway(token, projectId), inputOptions?.inputs
+      preflightGraph, providers, executionGateway(token, projectId), inputOptions?.inputs
     )
     const invalidImageModels = imagePreflight ? await imagePreflight : []
     if (token.cancelled) return 'cancelled'
@@ -3293,7 +3393,7 @@ export async function runWorkflow(
     }
     const initialProps = snapshotNodeProps(editor, graph.nodes)
     const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
-    const agentConfigs = graph.nodes
+    const agentConfigs = preflightGraph.nodes
       .filter((node) => node.type === 'agent')
       .map((node) => node.params.config)
     if (agentConfigs.length > 0) {
@@ -3301,7 +3401,7 @@ export async function runWorkflow(
       if (token.cancelled) return 'cancelled'
       if (modelPreflightError) return toast(modelPreflightError)
     }
-    const reviewConfigs = graph.nodes
+    const reviewConfigs = preflightGraph.nodes
       .filter((node) => node.type === 'ai-review')
       .map((node) => node.params.config)
     if (reviewConfigs.length > 0) {
@@ -3312,7 +3412,7 @@ export async function runWorkflow(
     // T07（F07）：全图运行前明确范围与规模。确认弹窗仅在涉及生成模型时出现——
     // 费用提示是弹窗存在的意义；纯本地转换的画布直接运行，也避免测试环境挂起。
     const plan = deriveRunPlan(graph.nodes, undefined, compiled)
-    if (plan.willGenerate.length > 0) {
+    if (!resumeMode && plan.willGenerate.length > 0) {
       const proceed = await useConfirmStore.getState().confirm({
         title: '运行整个画布',
         message: formatRunPlan(plan),
@@ -3328,6 +3428,7 @@ export async function runWorkflow(
       handoffStandaloneHuman: Boolean(admitted),
       editor,
       workflowInputs: inputOptions,
+      externalTaskId: inputOptions?.externalTaskId,
       projectId,
       providers,
       token,
@@ -3342,7 +3443,9 @@ export async function runWorkflow(
       traceId: newTraceId(),
       workflowSpanId: newSpanId()
     }
-    if (!(await prepareWorkflowInputs(ctx, executableOrder)) || token.cancelled) return 'cancelled'
+    const resumeSet = resumeMode ? seedResumeOutputs(ctx, resumeIds!) : undefined
+    const pendingOrder = resumeSet ? executableOrder.filter((node) => !resumeSet.has(node.id)) : executableOrder
+    if (!(await prepareWorkflowInputs(ctx, pendingOrder)) || token.cancelled) return 'cancelled'
     // User edits while a model preflight, charge dialog or input form is pending
     // invalidate the external grant before any node executes. Once started the
     // scheduler retains this frozen topology, parameter snapshot and lifetimes.
@@ -3442,10 +3545,16 @@ export async function runWorkflowForNodes(
     const order = compiled.order
     if (compiled.invalidScope) return toast(compiled.invalidScope)
     if (!order) return toast('所选子图存在循环连线，无法执行')
-    if (graph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
+    const resumeIds = inputOptions?.resumeCompletedNodeIds
+    const resumeMode = resumeIds !== undefined
+    const resumeFilter = new Set(resumeIds ?? [])
+    const preflightGraph = resumeFilter.size > 0
+      ? { ...graph, nodes: graph.nodes.filter((node) => !resumeFilter.has(node.id)) }
+      : graph
+    if (preflightGraph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
       return toast('请在节点设置中选择决策模型。')
     const imagePreflight = preflightWorkflowImageModels(
-      graph, providers, executionGateway(token, projectId), inputOptions?.inputs
+      preflightGraph, providers, executionGateway(token, projectId), inputOptions?.inputs
     )
     const invalidImageModels = imagePreflight ? await imagePreflight : []
     if (token.cancelled) return 'cancelled'
@@ -3455,7 +3564,7 @@ export async function runWorkflowForNodes(
     }
     const initialProps = snapshotNodeProps(editor, graph.nodes)
     const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
-    const agentConfigs = graph.nodes
+    const agentConfigs = preflightGraph.nodes
       .filter((node) => node.type === 'agent')
       .map((node) => node.params.config)
     if (agentConfigs.length > 0) {
@@ -3463,7 +3572,7 @@ export async function runWorkflowForNodes(
       if (token.cancelled) return 'cancelled'
       if (modelPreflightError) return toast(modelPreflightError)
     }
-    const reviewConfigs = graph.nodes
+    const reviewConfigs = preflightGraph.nodes
       .filter((node) => node.type === 'ai-review')
       .map((node) => node.params.config)
     if (reviewConfigs.length > 0) {
@@ -3475,7 +3584,7 @@ export async function runWorkflowForNodes(
     const targetIds = new Set<string>(targets)
     const runPlan = deriveRunPlan(graph.nodes, undefined, compiled)
     const rerunPaidUpstream = paidReruns(runPlan, targetIds)
-    if (rerunPaidUpstream.length > 0 && !inputOptions?.confirmPaidRerun) {
+    if (!resumeMode && rerunPaidUpstream.length > 0 && !inputOptions?.confirmPaidRerun) {
       const proceed = await useConfirmStore.getState().confirm({
         title: '将重新执行上游节点',
         message: formatRunPlan({ ...runPlan, willGenerate: rerunPaidUpstream }),
@@ -3490,6 +3599,7 @@ export async function runWorkflowForNodes(
       editor,
       workflowInputs: inputOptions,
       usedWorkflowInputs: new Set(),
+      externalTaskId: inputOptions?.externalTaskId,
       projectId,
       providers,
       token,
@@ -3504,7 +3614,9 @@ export async function runWorkflowForNodes(
       traceId: newTraceId(),
       workflowSpanId: newSpanId()
     }
-    if (!(await prepareWorkflowInputs(ctx, executableOrder)) || token.cancelled) {
+    const resumeSet = resumeMode ? seedResumeOutputs(ctx, resumeIds!) : undefined
+    const pendingOrder = resumeSet ? executableOrder.filter((node) => !resumeSet.has(node.id)) : executableOrder
+    if (!(await prepareWorkflowInputs(ctx, pendingOrder)) || token.cancelled) {
       toast('子图运行已停止')
       return 'cancelled'
     }

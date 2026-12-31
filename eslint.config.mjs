@@ -50,5 +50,10 @@ export default defineConfig(
       '@typescript-eslint/no-require-imports': 'off'
     }
   },
+  // Node ESM 脚本无法使用 TypeScript 返回类型，保留其余检查。
+  {
+    files: ['scripts/**/*.mjs'],
+    rules: { '@typescript-eslint/explicit-function-return-type': 'off' }
+  },
   eslintConfigPrettier
 )

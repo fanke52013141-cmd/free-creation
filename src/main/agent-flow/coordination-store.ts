@@ -124,6 +124,8 @@ export interface CoordinationRun extends CoordinationTiming {
   stageRefresh?: import('./selective-refresh-host-contract').ActiveSelectiveRefresh
   stageRefreshHistory?: import('./selective-refresh-host-contract').SelectiveRefreshRecord[]
   revisionOrdinal?: number
+  /** Run 启动时冻结的项目创作档案快照；任务中途修改项目档案不影响本次运行。 */
+  projectContextSnapshot?: import('../../shared/project-creative').ProjectCreativeContextSnapshot
   /** AF-05：局部返工轮次（用于派生新子任务身份，旧历史不改写）。 */
   reworkRound?: number
   /** AF-05：返工保留的旧交付历史（只读事实）。 */

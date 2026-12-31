@@ -15,6 +15,14 @@ import type {
   CompositeVersionRecord
 } from '../shared/composite/types'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type {
+  ConfirmProjectCreativeAnchorInput,
+  ProjectCreativeState,
+  ProjectCreativeWriteResult,
+  SaveProjectCreativeBriefInput,
+  UpsertProjectCreativeAnchorInput,
+  UpsertProjectCreativeAnchorResult
+} from '../shared/project-creative'
 import { electronAPI } from '@electron-toolkit/preload'
 import { COMMERCIAL_OFFLINE_EDITION } from '../shared/edition'
 import { IPC } from '../shared/contracts'
@@ -23,6 +31,7 @@ import {
   ACCESS_DESKTOP_REPLY,
   ACCESS_DESKTOP_COMMIT,
   ACCESS_TASK_REPORT,
+  ACCESS_STEP_REPORT,
   DesktopRequestSchema,
   type DesktopRequest
 } from '../shared/agent-access/desktop'
@@ -210,6 +219,13 @@ const api = {
     handoffNodeId?: string
     error?: string
   }): void => ipcRenderer.send(ACCESS_TASK_REPORT, input),
+  reportLocalAgentStep: (input: {
+    taskId: string
+    projectId: string
+    nodeId: string
+    status: 'succeeded' | 'failed' | 'skipped' | 'aborted-before-dispatch'
+    errorCode?: string
+  }): void => ipcRenderer.send(ACCESS_STEP_REPORT, input),
   piCapabilities: (
     input: import('../shared/pi-capabilities').PiCapabilityRequest
   ): Promise<IpcEnvelope<import('../shared/pi-capabilities').PiCapabilityCatalog>> =>
@@ -500,6 +516,24 @@ const api = {
     input: SaveWorkspaceProfileInput
   ): Promise<IpcEnvelope<ProjectMeta | null>> =>
     ipcRenderer.invoke(IPC.project.saveWorkspaceProfile, input),
+  creativeGet: (projectId: string): Promise<IpcEnvelope<ProjectCreativeState>> =>
+    ipcRenderer.invoke(IPC.project.creativeGet, { projectId }),
+  creativeUpdate: (
+    input: SaveProjectCreativeBriefInput
+  ): Promise<IpcEnvelope<ProjectCreativeWriteResult>> =>
+    ipcRenderer.invoke(IPC.project.creativeUpdate, input),
+  creativeAnchorUpsert: (
+    input: UpsertProjectCreativeAnchorInput
+  ): Promise<IpcEnvelope<UpsertProjectCreativeAnchorResult>> =>
+    ipcRenderer.invoke(IPC.project.creativeAnchorUpsert, input),
+  creativeAnchorConfirm: (
+    input: ConfirmProjectCreativeAnchorInput
+  ): Promise<IpcEnvelope<ProjectCreativeWriteResult>> =>
+    ipcRenderer.invoke(IPC.project.creativeAnchorConfirm, input),
+  creativeAnchorDisable: (
+    input: ConfirmProjectCreativeAnchorInput
+  ): Promise<IpcEnvelope<ProjectCreativeWriteResult>> =>
+    ipcRenderer.invoke(IPC.project.creativeAnchorDisable, input),
   listLibraryCategories: (): Promise<IpcEnvelope<LibraryCategory[]>> =>
     ipcRenderer.invoke(IPC.library.listCategories),
   saveLibraryCategory: (input: SaveLibraryCategoryInput): Promise<IpcEnvelope<LibraryCategory>> =>

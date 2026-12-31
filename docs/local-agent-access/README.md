@@ -49,6 +49,22 @@ Vidu、即梦是模型供应商的本机 CLI 协议，与 Free Creation 对外 C
 
 - [资源库收藏星标、我的收藏与仅看收藏交付台账](./66-library-favorite-star.md)
 
+## 项目创作档案与外部 Run 恢复预检（2026-12-31）
+
+- [A / C1 交付台账与未覆盖边界](./78-creative-profile-run-recovery-2026-12-31.md)：项目说明书/锚点、Agent Flow 项目上下文冻结、`run.recoveryPrecheck` / `run.recover` 原任务取回；B 与 C2 未在本包实现。
+
 ## 千问 AI 平台语音合成、音色设计与音色复刻接入（2026-12-31）
 
 - [千问语音三能力接入交付台账与 GUI／CLI／MCP 一致性自查](./79-qianwen-voice-parity-2026-12-31.md)
+
+## 声明式 custom-http 图片模型接入（2026-12-31）
+
+- [B 交付台账与未覆盖边界](./80-custom-http-model-2026-12-31.md)：`custom-http@1` 仅文生图，同步 JSON 或提交→轮询→取图，cURL 导入剥离密钥，未验证不可用。
+
+## 未完成步骤安全续跑（C2，2026-12-31）
+
+- [C2 交付台账与未覆盖边界](./81-run-resume-2026-12-31.md)：`run.resume` 沿用原 taskId 增 attempt，复用已成功步骤输出，仅重跑未完成步骤；须最新图版本/恢复修订号与付费确认，在途原任务不重提，双客户端原子互斥。
+
+## 独立 Agent 检查与验收手册（2026-12-31）
+
+- [A / C1 / B / C2 独立验收手册](./82-independent-acceptance-guide-2026-12-31.md)：开发内容总览、源码审查重点、离线门禁命令、真实环境验收场景与通过门槛，可直接交给另一位 Agent 执行检查与验收。

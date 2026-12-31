@@ -23,6 +23,7 @@ import { apiKeyPreview } from '../../shared/security/api-key-preview'
 import { originOf } from '@free-creation/model-runtime'
 import type { Capability, Connection, ModelOperation } from '@free-creation/model-contracts'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
+import { CustomHttpDeclarationSchema, type CustomHttpDeclaration } from '../../shared/custom-http'
 
 interface ProviderRow {
   id: string
@@ -57,6 +58,7 @@ const catalogSpec = (protocol: string): ProviderConfig['specId'] => {
   if (protocol === 'toapis') return 'toapis'
   if (protocol === 'volcengine') return 'volc-speech'
   if (protocol === 'openrouter') return 'openrouter'
+  if (protocol === 'custom-http') return 'custom-http'
   return 'relay'
 }
 
@@ -88,6 +90,7 @@ function catalogModels(row: CatalogRow): GatewayModelInfo[] {
     if (!operation || (statuses.get(operation) !== 'verified' &&
         !(operation === 'text.generate' && statuses.get('chat:text') === 'verified'))) continue
     if (isCliMediaProtocol(row.protocol) && !cliEntry?.operations.some((op) => op === operation)) continue
+    if (row.protocol === 'custom-http' && operation !== 'image.generate') continue
     const modality = operationModality[operation]
     if (modality) byModality.set(modality, [...(byModality.get(modality) ?? []), operation])
   }
@@ -186,9 +189,21 @@ function catalogEntries(onlyId?: string, includeUnverified = false): Array<{ row
     const headers: Record<string, string> = row.headers_json ? JSON.parse(row.headers_json) : {}
     const fingerprint = row.protocol === 'dreamina-cli' ? dreaminaFingerprint(row.metadata_json) : undefined
     if (row.protocol === 'dreamina-cli' && !fingerprint && !includeUnverified) continue
+    let customHttp: CustomHttpDeclaration | undefined
+    if (row.protocol === 'custom-http') {
+      try {
+        const metadata = row.metadata_json ? JSON.parse(row.metadata_json) : {}
+        const parsed = CustomHttpDeclarationSchema.safeParse(metadata?.customHttp)
+        if (parsed.success) customHttp = parsed.data
+        else if (!includeUnverified) continue
+      } catch {
+        if (!includeUnverified) continue
+      }
+    }
     const config: ProviderConfig = {
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(fingerprint ? { dreaminaAccountFingerprint: fingerprint } : {}),
+      ...(customHttp ? { customHttp } : {}),
       id: row.connection_id, name: row.name, specId: relayImage ? 'image-relay-999' : catalogSpec(row.protocol), baseURL: row.base_url,
       apiKey: '',
       models, createdAt: Date.parse(row.created_at) || Date.now()
@@ -212,6 +227,7 @@ const protocolFor = (specId: ProviderConfig['specId']): Connection['protocol'] =
   if (specId === 'toapis') return 'toapis'
   if (specId === 'volc-speech') return 'volcengine'
   if (specId === 'openrouter') return 'openrouter'
+  if (specId === 'custom-http') return 'custom-http'
   return 'openai-compatible'
 }
 

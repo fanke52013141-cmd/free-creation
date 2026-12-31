@@ -18,6 +18,12 @@ import { createBrowserMedia } from './browserMedia'
 import { apiKeyPreview } from '@shared/security/api-key-preview'
 import { defaultPalettePreferences, type PalettePreferences } from '@shared/palette-preferences'
 import { defaultWorkspaceProfile, type WorkspaceProfile } from '@shared/workspace-profile'
+import {
+  emptyProjectCreativeProfile,
+  renderProjectCreativeMarkdown,
+  type ProjectCreativeProfile,
+  type ProjectCreativeState
+} from '@shared/project-creative'
 
 // 在模块作用域取 Api 类型：函数内 `if (window.api) return` 会把 window.api 收窄成
 // never，导致函数内 typeof 取不到。此别名让 mockApi 获得逐成员的上下文类型检查
@@ -56,6 +62,58 @@ export function installBrowserMock(): void {
     { id: 'demo', name: '浏览器演示项目', createdAt: now, updatedAt: now, graphVersion: 0 }
   ]
   const workspaceProfiles = new Map<string, WorkspaceProfile>([['demo', defaultWorkspaceProfile()]])
+  const creativeProfiles = new Map<string, ProjectCreativeProfile>([
+    ['demo', emptyProjectCreativeProfile()]
+  ])
+  const creativeState = (projectId: string): ProjectCreativeState | null => {
+    const project = projects.find((item) => item.id === projectId)
+    if (!project) return null
+    const profile = creativeProfiles.get(projectId) ?? emptyProjectCreativeProfile()
+    const view = {
+      ...profile,
+      anchors: profile.anchors.map((anchor) => ({
+        ...anchor,
+        integrity:
+          anchor.status === 'confirmed' && anchor.mediaDigest
+            ? ('verified' as const)
+            : ('unverified' as const)
+      }))
+    }
+    return {
+      projectId,
+      graphVersion: project.graphVersion,
+      creativeRevision: profile.revision,
+      profile: view,
+      markdown: renderProjectCreativeMarkdown(view)
+    }
+  }
+  const mutateCreative = (
+    projectId: string,
+    expectedRevision: number,
+    updater: (current: ProjectCreativeProfile) => ProjectCreativeProfile
+  ): ProjectCreativeState | { error: { code: string; message: string } } => {
+    if (!projects.some((item) => item.id === projectId)) {
+      return { error: { code: 'NOT_FOUND', message: '项目不存在' } }
+    }
+    const current = creativeProfiles.get(projectId) ?? emptyProjectCreativeProfile()
+    if (current.revision !== expectedRevision) {
+      return {
+        error: {
+          code: 'CREATIVE_REVISION_CONFLICT',
+          message: '项目创作档案已被其他窗口或 Agent 更新，请重新打开档案后再保存'
+        }
+      }
+    }
+    const draft = updater(current)
+    const next: ProjectCreativeProfile = {
+      ...draft,
+      schemaVersion: 1,
+      revision: current.revision + 1,
+      updatedAt: Date.now()
+    }
+    creativeProfiles.set(projectId, next)
+    return creativeState(projectId)!
+  }
   const documents = new Map<string, unknown>([['demo', readSession(snapshotKey, null)]])
   const recovery = new Map<string, unknown>()
   const save = (input: SaveProjectInput): IpcEnvelope<{ graphVersion: number } | null> => {
@@ -201,6 +259,7 @@ export function installBrowserMock(): void {
     replyLocalAgentDesktop: () => {},
     commitLocalAgentDesktop: async () => ({ ok: false }),
     reportLocalAgentTask: () => {},
+    reportLocalAgentStep: () => {},
     buildFlowAgent: async () => notImplementedInDemo('画布建图'),
     suggestFlowPlan: async () => notImplementedInDemo('自然语言建图预览'),
     // Method packages are a real-desktop boundary. Demo must not synthesize an export,
@@ -341,6 +400,129 @@ export function installBrowserMock(): void {
       workspaceProfiles.set(projectId, workspaceProfile)
       project.updatedAt = Date.now()
       return Promise.resolve({ ok: true, data: project })
+    },
+    creativeGet: (projectId: string) => {
+      const state = creativeState(projectId)
+      return Promise.resolve(
+        state
+          ? { ok: true as const, data: state }
+          : { ok: false as const, error: { code: 'NOT_FOUND', message: '项目不存在' } }
+      )
+    },
+    creativeUpdate: ({
+      projectId,
+      expectedCreativeRevision,
+      brief
+    }: {
+      projectId: string
+      expectedCreativeRevision: number
+      brief: ProjectCreativeProfile['brief']
+    }) => {
+      const result = mutateCreative(projectId, expectedCreativeRevision, (current) => ({
+        ...current,
+        brief: { ...brief }
+      }))
+      if ('error' in result) return Promise.resolve({ ok: false as const, error: result.error })
+      return Promise.resolve({ ok: true as const, data: { ...result, saved: true as const } })
+    },
+    creativeAnchorUpsert: ({
+      projectId,
+      expectedCreativeRevision,
+      anchorId,
+      mediaId,
+      role,
+      note
+    }: {
+      projectId: string
+      expectedCreativeRevision: number
+      anchorId?: string
+      mediaId: string
+      role: ProjectCreativeProfile['anchors'][number]['role']
+      note?: string
+    }) => {
+      if (!media.list(projectId).some((item) => item.id === mediaId)) {
+        return Promise.resolve({
+          ok: false as const,
+          error: { code: 'ANCHOR_MEDIA_MISSING', message: '锚点引用的媒体文件不存在' }
+        })
+      }
+      let resolvedId = anchorId
+      const result = mutateCreative(projectId, expectedCreativeRevision, (current) => {
+        const existing = resolvedId
+          ? current.anchors.find((item) => item.anchorId === resolvedId)
+          : undefined
+        if (!resolvedId) resolvedId = `anc_${crypto.randomUUID().slice(0, 10)}`
+        const now = Date.now()
+        const anchor = {
+          anchorId: resolvedId,
+          mediaId,
+          role,
+          status: 'candidate' as const,
+          note: note ?? '',
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now
+        }
+        return {
+          ...current,
+          anchors: existing
+            ? current.anchors.map((item) => (item.anchorId === resolvedId ? anchor : item))
+            : [...current.anchors, anchor]
+        }
+      })
+      if ('error' in result) return Promise.resolve({ ok: false as const, error: result.error })
+      return Promise.resolve({
+        ok: true as const,
+        data: { ...result, saved: true as const, anchorId: resolvedId! }
+      })
+    },
+    creativeAnchorConfirm: ({
+      projectId,
+      expectedCreativeRevision,
+      anchorId
+    }: {
+      projectId: string
+      expectedCreativeRevision: number
+      anchorId: string
+    }) => {
+      const result = mutateCreative(projectId, expectedCreativeRevision, (current) => {
+        const now = Date.now()
+        return {
+          ...current,
+          anchors: current.anchors.map((anchor) =>
+            anchor.anchorId === anchorId && anchor.status !== 'disabled'
+              ? {
+                  ...anchor,
+                  status: 'confirmed' as const,
+                  mediaDigest: 'a'.repeat(64),
+                  confirmedAt: now,
+                  updatedAt: now
+                }
+              : anchor
+          )
+        }
+      })
+      if ('error' in result) return Promise.resolve({ ok: false as const, error: result.error })
+      return Promise.resolve({ ok: true as const, data: { ...result, saved: true as const } })
+    },
+    creativeAnchorDisable: ({
+      projectId,
+      expectedCreativeRevision,
+      anchorId
+    }: {
+      projectId: string
+      expectedCreativeRevision: number
+      anchorId: string
+    }) => {
+      const result = mutateCreative(projectId, expectedCreativeRevision, (current) => ({
+        ...current,
+        anchors: current.anchors.map((anchor) =>
+          anchor.anchorId === anchorId
+            ? { ...anchor, status: 'disabled' as const, updatedAt: Date.now() }
+            : anchor
+        )
+      }))
+      if ('error' in result) return Promise.resolve({ ok: false as const, error: result.error })
+      return Promise.resolve({ ok: true as const, data: { ...result, saved: true as const } })
     },
     listLibraryCategories: () => Promise.resolve({ ok: true, data: [] }),
     saveLibraryCategory: () =>

@@ -26,6 +26,22 @@ import { exportProject, importProject } from '../store/transfer'
 import { exportCanvasStructure, importCanvasStructure } from '../store/canvas-structure-transfer'
 import { AccessFailure } from '../agent-access/access-failure'
 import { assertProjectDeletable } from '../agent-access/project-delete-ops'
+import {
+  confirmProjectCreativeAnchor,
+  disableProjectCreativeAnchor,
+  getProjectCreativeView,
+  ProjectCreativeError,
+  updateProjectCreativeBrief,
+  upsertProjectCreativeAnchor
+} from '../store/project-creative-service'
+import type {
+  ConfirmProjectCreativeAnchorInput,
+  ProjectCreativeState,
+  ProjectCreativeWriteResult,
+  SaveProjectCreativeBriefInput,
+  UpsertProjectCreativeAnchorInput,
+  UpsertProjectCreativeAnchorResult
+} from '../../shared/project-creative'
 import { ProjectFileWatcher } from './project-watcher'
 import { newTraceId, newSpanId } from '../../shared/observability'
 import { projectSaveFailureDiagnostics } from '../store/project-save-error'
@@ -249,6 +265,157 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
         })
         return err('SAVE_FAILED', error instanceof Error ? error.message : String(error))
       }
+    }
+  )
+
+  const creativeFailure = (error: unknown): { code: string; message: string } => {
+    if (error instanceof repo.ProjectCreativeRevisionConflictError) {
+      return {
+        code: 'CREATIVE_REVISION_CONFLICT',
+        message: '项目创作档案已被其他窗口或 Agent 更新，请重新打开档案后再保存'
+      }
+    }
+    if (error instanceof ProjectCreativeError) {
+      switch (error.code) {
+        case 'NOT_FOUND':
+          return { code: 'NOT_FOUND', message: '项目不存在' }
+        case 'ANCHOR_NOT_FOUND':
+          return { code: 'ANCHOR_NOT_FOUND', message: '视觉参考锚点不存在' }
+        case 'ANCHOR_DISABLED':
+          return { code: 'ANCHOR_DISABLED', message: '该锚点已停用，不能确认' }
+        case 'ANCHOR_MEDIA_MISSING':
+          return { code: 'ANCHOR_MEDIA_MISSING', message: '锚点引用的媒体文件不存在' }
+        case 'ANCHOR_MEDIA_CHANGED':
+          return {
+            code: 'ANCHOR_MEDIA_CHANGED',
+            message: '已确认锚点的媒体内容已变化，请重新添加为候选锚点后再确认'
+          }
+        case 'ANCHOR_MEDIA_NOT_IN_PROJECT':
+          return { code: 'ANCHOR_MEDIA_NOT_IN_PROJECT', message: '所选媒体不属于当前项目' }
+        case 'CREATIVE_ANCHOR_LIMIT':
+          return { code: 'CREATIVE_ANCHOR_LIMIT', message: '视觉参考锚点数量已达上限' }
+        case 'INVALID_INPUT':
+          return { code: 'INVALID_INPUT', message: '创作档案内容不完整或超出长度限制' }
+        default:
+          break
+      }
+    }
+    return { code: 'CREATIVE_SAVE_FAILED', message: '项目创作档案未保存，请检查磁盘与写入权限后重试' }
+  }
+
+  const creativeMutation = <T>(
+    projectId: string,
+    task: () => T
+  ): IpcEnvelope<T> => {
+    const context = { traceId: newTraceId(), spanId: newSpanId(), projectId }
+    emitDomainEvent('project.save.started', '项目创作档案保存开始', {
+      context,
+      attributes: { operation: 'creative-profile' }
+    })
+    try {
+      const result = task()
+      emitDomainEvent('project.save.completed', '项目创作档案保存完成', {
+        context,
+        status: 'success',
+        attributes: { operation: 'creative-profile' }
+      })
+      return ok(result)
+    } catch (error) {
+      const failure = creativeFailure(error)
+      emitDomainEvent('project.save.failed', '项目创作档案保存失败', {
+        context,
+        status: 'failed',
+        attributes: { operation: 'creative-profile', phase: 'validate-or-save', code: failure.code }
+      })
+      return err(failure.code, failure.message)
+    }
+  }
+
+  ipcMain.handle(
+    IPC.project.creativeGet,
+    (_e, input: { projectId?: string }): IpcEnvelope<ProjectCreativeState> => {
+      if (!input?.projectId) return err('INVALID_INPUT', '参数不完整')
+      try {
+        return ok(getProjectCreativeView(input.projectId))
+      } catch (error) {
+        const failure = creativeFailure(error)
+        return err(failure.code, failure.message)
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.project.creativeUpdate,
+    (_e, input: SaveProjectCreativeBriefInput): IpcEnvelope<ProjectCreativeWriteResult> => {
+      if (!input?.projectId || !input.brief || typeof input.expectedCreativeRevision !== 'number')
+        return err('INVALID_INPUT', '参数不完整')
+      return creativeMutation(input.projectId, () => ({
+        ...updateProjectCreativeBrief(
+          input.projectId,
+          input.expectedCreativeRevision,
+          input.brief
+        ),
+        saved: true as const
+      }))
+    }
+  )
+
+  ipcMain.handle(
+    IPC.project.creativeAnchorUpsert,
+    (
+      _e,
+      input: UpsertProjectCreativeAnchorInput
+    ): IpcEnvelope<UpsertProjectCreativeAnchorResult> => {
+      if (!input?.projectId || !input.mediaId || !input.role)
+        return err('INVALID_INPUT', '参数不完整')
+      if (typeof input.expectedCreativeRevision !== 'number')
+        return err('INVALID_INPUT', '参数不完整')
+      return creativeMutation(input.projectId, () => {
+        const result = upsertProjectCreativeAnchor(
+          input.projectId,
+          input.expectedCreativeRevision,
+          input
+        )
+        return { ...result.state, saved: true as const, anchorId: result.anchorId }
+      })
+    }
+  )
+
+  ipcMain.handle(
+    IPC.project.creativeAnchorConfirm,
+    (
+      _e,
+      input: ConfirmProjectCreativeAnchorInput
+    ): IpcEnvelope<ProjectCreativeWriteResult> => {
+      if (!input?.projectId || !input.anchorId || typeof input.expectedCreativeRevision !== 'number')
+        return err('INVALID_INPUT', '参数不完整')
+      return creativeMutation(input.projectId, () => ({
+        ...confirmProjectCreativeAnchor(
+          input.projectId,
+          input.expectedCreativeRevision,
+          input.anchorId
+        ),
+        saved: true as const
+      }))
+    }
+  )
+
+  ipcMain.handle(
+    IPC.project.creativeAnchorDisable,
+    (
+      _e,
+      input: ConfirmProjectCreativeAnchorInput
+    ): IpcEnvelope<ProjectCreativeWriteResult> => {
+      if (!input?.projectId || !input.anchorId || typeof input.expectedCreativeRevision !== 'number')
+        return err('INVALID_INPUT', '参数不完整')
+      return creativeMutation(input.projectId, () => ({
+        ...disableProjectCreativeAnchor(
+          input.projectId,
+          input.expectedCreativeRevision,
+          input.anchorId
+        ),
+        saved: true as const
+      }))
     }
   )
 

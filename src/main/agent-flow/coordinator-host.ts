@@ -101,6 +101,7 @@ import { contextMaterialBudget } from '../../shared/agent-flow/material-budget'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { AgentModelPort } from './runtime'
 import type { FlowAgentDesktopHost } from './desktop-host'
+import { captureProjectCreativeContext } from '../store/project-creative-service'
 import { flowBusinessGraph, scopedGraphIssues } from '../../shared/agent-flow/scoped-graph-contract'
 import { compileHostedGraphStage, scopedCompositePublicInputs } from './host-scoped-flow-stage'
 import { ProfessionalStageGuard } from './professional-stage'
@@ -1685,6 +1686,9 @@ export class FlowCoordinatorHost {
       ])
     ]
 
+    const usesProjectContext =
+      (config.stages ?? []).some((stage) => Boolean(stage.inputs?.projectContext)) ||
+      (config.graph?.nodes ?? []).some((node) => Boolean(node.inputs?.projectContext))
     const run: CoordinationRun = {
       projectId: input.projectId,
       nodeId: input.nodeId,
@@ -1706,6 +1710,9 @@ export class FlowCoordinatorHost {
       waitRevision: 0,
       decisions: 0,
       paused: false,
+      ...(usesProjectContext
+        ? { projectContextSnapshot: captureProjectCreativeContext(input.projectId) }
+        : {}),
       children: [],
       outputs: [],
       traceId: input.traceId,
@@ -2609,7 +2616,8 @@ export class FlowCoordinatorHost {
     let contextManifest: ContextManifest | undefined
     if (next.inputs) {
       contextManifest = buildContextManifest(next.stageKey, next.inputs, facts.deliveries, {
-        humanMaterial: run.contextWaitStageKey === next.stageKey ? input.contextMaterial : undefined
+        humanMaterial: run.contextWaitStageKey === next.stageKey ? input.contextMaterial : undefined,
+        ...(run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {})
       })
       if (next.inputs.overflow === 'ask-human' && contextManifest.budget.exceeded)
         return this.waitForContextBudget(run, contextManifest)
@@ -2991,7 +2999,12 @@ export class FlowCoordinatorHost {
       const routedInputEdgeIdsByNode = new Map<string, string[]>()
       const assignments = readyAgents.map((node) => {
         if (node.inputs) {
-          const manifest = buildContextManifest(node.nodeId, node.inputs, facts.deliveries)
+          const manifest = buildContextManifest(
+            node.nodeId,
+            node.inputs,
+            facts.deliveries,
+            run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {}
+          )
           if (contextManifestBlocking(manifest))
             throw new AgentRuntimeError(
               manifest.budget.exceeded ? 'FLOW_CONTEXT_OVER_BUDGET' : 'FLOW_CONTEXT_REQUIRED_MISSING',
@@ -3092,7 +3105,8 @@ export class FlowCoordinatorHost {
     let contextManifest: ContextManifest | undefined
     if (next.inputs) {
       contextManifest = buildContextManifest(next.nodeId, next.inputs, facts.deliveries, {
-        humanMaterial: run.contextWaitStageKey === next.nodeId ? input.contextMaterial : undefined
+        humanMaterial: run.contextWaitStageKey === next.nodeId ? input.contextMaterial : undefined,
+        ...(run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {})
       })
       if (next.inputs.overflow === 'ask-human' && contextManifest.budget.exceeded)
         return this.waitForContextBudget(run, contextManifest)
@@ -3444,17 +3458,33 @@ export class FlowCoordinatorHost {
       const sourceFact = facts.deliveries.find(
         (delivery) => delivery.stageKey === edge.from.nodeId
       )
+      const declaredInputs = next.inputs!
+      const edgeInputs = declaredInputs.projectContext
+        ? {
+            selectors: declaredInputs.selectors,
+            budgetBytes: declaredInputs.budgetBytes,
+            ...(declaredInputs.overflow ? { overflow: declaredInputs.overflow } : {}),
+            ...(declaredInputs.summarySelector
+              ? { summarySelector: declaredInputs.summarySelector }
+              : {})
+          }
+        : declaredInputs
       plans.push({
         edge,
-        manifest: buildContextManifest(next.nodeId, next.inputs!, [
-          {
-            stageKey: edge.from.nodeId,
-            nodeId: edge.from.nodeId,
-            outputs: [value],
-            humanDecided: sourceFact?.humanDecided ?? false,
-            ...(sourceFact?.handoffNote ? { handoffNote: sourceFact.handoffNote } : {})
-          }
-        ], { includeAllCandidates: true })
+        manifest: buildContextManifest(
+          next.nodeId,
+          edgeInputs,
+          [
+            {
+              stageKey: edge.from.nodeId,
+              nodeId: edge.from.nodeId,
+              outputs: [value],
+              humanDecided: sourceFact?.humanDecided ?? false,
+              ...(sourceFact?.handoffNote ? { handoffNote: sourceFact.handoffNote } : {})
+            }
+          ],
+          { includeAllCandidates: true }
+        )
       })
     }
     const retainedPlans = plans.filter((plan) => plan.manifest.entries.length > 0)
@@ -3529,7 +3559,12 @@ export class FlowCoordinatorHost {
     let materialIncoming: FlowGraph['edges'] | undefined
     let materialRefs = new Map<FlowGraph['edges'][number], AgentFlowAssetRef>()
     if (next.inputs) {
-      const original = buildContextManifest(next.nodeId, next.inputs, facts.deliveries)
+      const original = buildContextManifest(
+        next.nodeId,
+        next.inputs,
+        facts.deliveries,
+        run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {}
+      )
       contextManifest = original
       selectedEdges = this.selectedIncomingEdges(run, next, graph, facts, edgeState)
       if (!material && next.inputs.overflow === 'ask-human' && original.budget.exceeded) {
@@ -3554,7 +3589,8 @@ export class FlowCoordinatorHost {
         if (contextMaterialBudget(material, retainedBytes, original.budget.limitBytes).exceeded)
           throw new AgentRuntimeError('FLOW_CONTEXT_OVER_BUDGET', 'graph-context')
         const replacement = buildContextManifest(next.nodeId, next.inputs, facts.deliveries, {
-          humanMaterial: material
+          humanMaterial: material,
+          ...(run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {})
         })
         const human = replacement.entries.find((entry) => entry.sourceStageKey === 'human:context')
         if (!human) throw new AgentRuntimeError('FLOW_CONTEXT_MATERIAL_UNSUPPORTED', 'graph-context')
@@ -4089,7 +4125,12 @@ export class FlowCoordinatorHost {
     if (!run || !run.config.stages) return null
     const stage = run.config.stages.find((item) => item.stageKey === stageKey)
     if (!stage || !stage.inputs) return null
-    const manifest = buildContextManifest(stageKey, stage.inputs, this.stageFacts(run).deliveries)
+    const manifest = buildContextManifest(
+      stageKey,
+      stage.inputs,
+      this.stageFacts(run).deliveries,
+      run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {}
+    )
     return {
       stageKey,
       manifestHash: manifest.manifestHash,

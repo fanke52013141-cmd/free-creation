@@ -624,7 +624,12 @@ function previewStageContext(
       )
     })
   }
-  const manifest = buildContextManifest(stageKey, stage.inputs, deliveries)
+  const manifest = buildContextManifest(
+    stageKey,
+    stage.inputs,
+    deliveries,
+    run.projectContextSnapshot ? { projectContext: run.projectContextSnapshot } : {}
+  )
   return {
     projectId,
     nodeId,

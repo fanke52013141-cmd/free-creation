@@ -1,4 +1,12 @@
 import { verifyInput, verifyOutput } from './verify'
+import {
+  recoverRunInput,
+  recoverRunOutput,
+  recoveryPrecheckInput,
+  recoveryPrecheckOutput,
+  resumeRunInput,
+  resumeRunOutput
+} from './run-recovery'
 import { z } from 'zod'
 import { chatConversationDto, chatOutputBody } from './chat-ops'
 import { MAX_VIDEO_MARKERS } from '../video-markers'
@@ -39,8 +47,10 @@ import { COMPOSITE_OPERATIONS, COMPOSITE_OUTPUTS } from './ops/composite'
 import { SETTINGS_OPERATIONS, SETTINGS_OUTPUTS } from './ops/settings'
 import { DIAGNOSTICS_OPERATIONS, DIAGNOSTICS_OUTPUTS } from './ops/diagnostics'
 import { PROJECT_SETTINGS_OPERATIONS, PROJECT_SETTINGS_OUTPUTS } from './ops/project-settings'
+import { PROJECT_CREATIVE_OPERATIONS, PROJECT_CREATIVE_OUTPUTS } from './ops/project-creative'
 import { NODE_CATALOG_OPERATIONS, NODE_CATALOG_OUTPUTS } from './ops/node-catalog'
 import { MODEL_ADMIN_OPERATIONS, MODEL_ADMIN_OUTPUTS } from './ops/model-admin'
+import { CUSTOM_HTTP_OPERATIONS, CUSTOM_HTTP_OUTPUTS } from './ops/custom-http'
 import { MEDIA_ASSET_OPERATIONS, MEDIA_ASSET_OUTPUTS } from './ops/media-assets'
 import { LIBRARY_CAPTURE_OPERATIONS, LIBRARY_CAPTURE_OUTPUTS } from './ops/library-capture'
 import { CANVAS_HISTORY_OPERATIONS, CANVAS_HISTORY_OUTPUTS } from './ops/canvas-history'
@@ -292,6 +302,36 @@ export const ACCESS_OPERATIONS = {
     responseTimeoutMs: 45000,
     description: '只读核验本次任务指定端口的正式媒体产物及可读性；未知时不得盲目补跑。',
     input: verifyInput
+  },
+  'run.recoveryPrecheck': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    responseTimeoutMs: 45000,
+    description:
+      '只读检查外部任务的执行计划与断点：列出可凭原供应商任务号取回的步骤、无任务号必须人工核对的步骤；不访问网络、不修改任务或媒体。',
+    input: recoveryPrecheckInput
+  },
+  'run.recover': {
+    effect: 'write',
+    idempotent: false,
+    destructive: false,
+    cost: 'none',
+    responseTimeoutMs: 90000,
+    description:
+      '只查询原供应商任务并取回已生成的结果/素材，绝不发起新的生成提交。仅处理有原供应商任务号的失败或中断步骤；缺少任务号返回 MANUAL_RECONCILIATION_REQUIRED；不把原 Run 伪造成成功终态。',
+    input: recoverRunInput
+  },
+  'run.resume': {
+    effect: 'execute',
+    idempotent: false,
+    destructive: false,
+    cost: 'possible',
+    responseTimeoutMs: 90000,
+    description:
+      '安全续跑失败或已取消的原任务：沿用同一 taskId 增加 attempt，跳过台账中已成功且有持久输出的步骤；先按原供应商任务号取回/核对，未完成且无原任务号时拒绝。必须带最新 expectedGraphVersion、expectedRecoveryRevision 与 confirmPaidRerun=true；临时输入无法重建、原任务仍在处理或人工核对未完成时分别返回 RECOVERY_INPUT_UNAVAILABLE / ORIGINAL_TASK_PENDING / MANUAL_RECONCILIATION_REQUIRED。最终状态仍以 run.get 为准。',
+    input: resumeRunInput
   },
   'run.wait': {
     effect: 'read',
@@ -585,8 +625,10 @@ export const ACCESS_OPERATIONS = {
   ...SETTINGS_OPERATIONS,
   ...DIAGNOSTICS_OPERATIONS,
   ...PROJECT_SETTINGS_OPERATIONS,
+  ...PROJECT_CREATIVE_OPERATIONS,
   ...NODE_CATALOG_OPERATIONS,
   ...MODEL_ADMIN_OPERATIONS,
+  ...CUSTOM_HTTP_OPERATIONS,
   ...MEDIA_ASSET_OPERATIONS,
   ...LIBRARY_CAPTURE_OPERATIONS,
   ...CANVAS_HISTORY_OPERATIONS,
@@ -617,6 +659,7 @@ const OPEN_WORLD_OPERATION_IDS: ReadonlySet<string> = new Set([
   'qianwen.login.open',
   'environment.videoEngine.install',
   'node.execute',
+  'run.resume',
   'flowAgent.run',
   'flowAgent.cooperate',
   'flowAgent.build.propose',
@@ -1030,6 +1073,9 @@ export const ACCESS_OUTPUTS = {
     })
     .strict(),
   'run.verify': verifyOutput,
+  'run.recoveryPrecheck': recoveryPrecheckOutput,
+  'run.recover': recoverRunOutput,
+  'run.resume': resumeRunOutput,
   'run.wait': nodeRunTaskDto,
   'run.cancel': z
     .object({
@@ -1254,8 +1300,10 @@ export const ACCESS_OUTPUTS = {
   ...SETTINGS_OUTPUTS,
   ...DIAGNOSTICS_OUTPUTS,
   ...PROJECT_SETTINGS_OUTPUTS,
+  ...PROJECT_CREATIVE_OUTPUTS,
   ...NODE_CATALOG_OUTPUTS,
   ...MODEL_ADMIN_OUTPUTS,
+  ...CUSTOM_HTTP_OUTPUTS,
   ...MEDIA_ASSET_OUTPUTS,
   ...LIBRARY_CAPTURE_OUTPUTS,
   ...CANVAS_HISTORY_OUTPUTS,

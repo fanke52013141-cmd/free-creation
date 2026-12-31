@@ -8,6 +8,7 @@ import type { AccessOperationId } from '../../shared/agent-access/registry'
 import { getDb } from '../store/db'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { DesktopAccessError } from './desktop'
+import { stableJsonStringify } from '../../shared/custom-http'
 
 export const MODEL_ADMIN_OPERATION_IDS: ReadonlySet<AccessOperationId> = new Set([
   'model.connection.save',
@@ -58,13 +59,17 @@ export async function runModelAdminOperation(
     const nextUrl = String(input.baseUrl).replace(/\/+$/, '')
     const nextHeaders = (input.headers as Record<string, string> | undefined) ?? {}
     const keyProvided = Boolean((input.apiKey as string | undefined)?.trim())
+    const customHttpChanged = Boolean(
+      before && stableJsonStringify(before.metadata?.customHttp) !== stableJsonStringify((input.metadata as Record<string, unknown> | undefined)?.customHttp)
+    )
     // 连接事实变化会触发宿主清除验证与功能绑定（与 GUI 保存同一行为），回执必须如实告知。
     const invalidatedBindings = Boolean(
       before &&
         (before.protocol !== input.protocol ||
           before.baseUrl !== nextUrl ||
           JSON.stringify(before.headers ?? {}) !== JSON.stringify(nextHeaders) ||
-          keyProvided)
+          keyProvided ||
+          customHttpChanged)
     )
     let saved
     try {
@@ -79,7 +84,10 @@ export async function runModelAdminOperation(
         ...(input.enabled !== undefined ? { enabled: input.enabled as boolean } : {})
       })
     } catch (error) {
-      refuse('MODEL_CONNECTION_SAVE_FAILED', error instanceof Error ? error.message.slice(0, 120) : undefined)
+      const message = error instanceof Error ? error.message : ''
+      const stable = /^(UNSUPPORTED_PROTOCOL_FEATURE|INVALID_CUSTOM_HTTP_CONFIG):\s*(.+)$/s.exec(message)
+      if (stable) refuse(stable[1]!, stable[2]!.slice(0, 400))
+      refuse('MODEL_CONNECTION_SAVE_FAILED', message.slice(0, 120) || undefined)
     }
     const summary = await secretSummary(instance, connectionId)
     return {
@@ -109,7 +117,24 @@ export async function runModelAdminOperation(
 
   if (operationId === 'model.definition.save') {
     const connectionId = input.connectionId as string
-    if (!(await instance.getConnection(connectionId))) refuse('NOT_FOUND', `connection:${connectionId}`)
+    const connection = await instance.getConnection(connectionId)
+    if (!connection) refuse('NOT_FOUND', `connection:${connectionId}`)
+    if (connection.protocol === 'custom-http') {
+      const capabilities = input.capabilities as Array<{ operation?: string; acceptedAssetKinds?: unknown[]; producedAssetKinds?: string[] }>
+      if (
+        capabilities.some(
+          (capability) =>
+            capability.operation !== 'image.generate' ||
+            (capability.acceptedAssetKinds?.length ?? 0) > 0 ||
+            (capability.producedAssetKinds ?? []).some((kind) => kind !== 'image' && kind !== 'binary')
+        ) ||
+        capabilities.length !== 1
+      )
+        refuse(
+          'UNSUPPORTED_PROTOCOL_FEATURE',
+          '自定义 HTTP 首版仅支持 text-to-image（image.generate，无参考图）'
+        )
+    }
     const definition = instance.saveModel({
       id: input.id as string,
       connectionId,

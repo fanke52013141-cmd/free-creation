@@ -58,6 +58,14 @@ export async function runProviderNetworkOperation(
       // 只传 id：密钥由 main 从设备密钥库读取，外部无法借此探测或注入密钥。
       const provider = await getProvider(providerId) ?? await getCliProviderForProbe(providerId)
       if (!provider) throw new Error('PROVIDER_NOT_FOUND')
+      if (provider.specId === 'custom-http') {
+        return {
+          providerId,
+          reachable: true,
+          modelCount: 0,
+          message: '自定义 HTTP 连接不提供通用只读探测；配置已保存，请对具体模型执行真实生图验证'
+        }
+      }
       if (cliProtocolForSpec(provider.specId)) {
         const message = await freeConnectionMessage(provider)
         // CLI identity probes never enumerate or verify a single entitled model.

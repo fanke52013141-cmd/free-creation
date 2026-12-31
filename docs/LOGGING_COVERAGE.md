@@ -10,6 +10,34 @@
 - 事件不含媒体路径、摘要、图像、输入正文和远端请求。测试覆盖隔离 SQLite、真实图片替换与删除、不同任务复查、限额及晚到回调。未对安装包、断电或真实收费模型做验收。
 
 
+## 项目创作档案与视觉参考锚点（2026-12-31）
+
+- 数据与执行路径：结构化 `creativeProfile` 随 `project.json` 保存，复用项目写锁、临时文件原子替换与回读核对（`projects.repo.saveProjectCreativeProfile`）；只推进独立 `creativeRevision`，不推进 `graphVersion`。确认锚点在主进程计算当前项目媒体的 SHA-256，读取时对已确认锚点复核缺失/变化。媒体 URL、文件路径、文件名、锚点备注、项目说明书正文均不进入诊断。
+- GUI / 外部事件职责：`project:creative:get` 为只读；`project:creative:update`、`project:creative:anchor-upsert/confirm/disable` 复用 `project.save.started/completed/failed`，attributes 仅 `operation=creative-profile`，失败补充 `phase=validate-or-save` 与稳定 `code`（含 `CREATIVE_REVISION_CONFLICT`、`ANCHOR_MEDIA_CHANGED` 等），不记录原始异常消息、正文、备注、路径或摘要。外部 `project.creative.*` 复用 `agent.access.*` 调度事件与幂等台账，不在族实现中重复记终态；外部确认锚点的桌面人工决定复用现有桌面确认与拒绝事件。
+- 验证与边界：[项目创作档案集成测试](../test/project-creative-profile.test.ts)覆盖空白档案、说明书写入、旧修订冲突、候选/确认/停用、真人拒绝零副作用、媒体替换后 `ANCHOR_MEDIA_CHANGED`、跨项目媒体拒绝，以及导出/导入/复制重映射媒体 ID 后摘要仍可核验。未做真实 Electron 弹窗点击、安装包及跨进程并发 UI 走查；本批不改节点执行、模型请求和付费路径。
+- Agent Flow 项目上下文（2026-12-31 扩展）：当流程阶段或图节点声明 `inputs.projectContext` 时，任务启动绑定 Run 时一次性捕获 `captureProjectCreativeContext` 并随 Run 持久化，后续所有上下文清单构造与阶段预览复用该冻结快照，不随项目档案后续修改变化。只纳入 `status=confirmed` 且 `integrity=verified` 的锚点，说明书可关闭；项目条目作为可选引用复用同一清单预算、哈希与校验，缺失或超预算仅记 `FIELD_MISSING` / `DELIVERY_MISSING` 不阻断。复用现有 `agent.coordination.*`、`agent.access.*` 与 `project.save.*`，不记录说明书正文、锚点备注、媒体路径、摘要或快照正文；冻结快照写回失败沿既有 Run 保存失败路径，不新增专用事件。验证：[Agent Flow 项目上下文测试](../test/agent-flow-project-context.test.ts) 4 项及上下文清单/阶段契约/人工补料/协调存储/创作档案回归 32 项通过；未做真实 Electron 图节点执行与安装包验收。
+
+## 外部 Run 恢复预检与原任务取回（C1，2026-12-31）
+
+- 数据边界：迁移 M57 新增运行执行计划、步骤、供应商调用与恢复历史四张表；只保存任务/项目/节点/步骤/调用 ID、节点类型、图版本、模式、范围哈希、供应商与模型 ID、连接摘要、原供应商任务号、安全状态枚举及稳定错误码。不保存提示词、配置正文、请求体、响应正文、完整 URL、密钥或媒体字节。步骤状态只有主进程网关边界可推进 `dispatching/submitted`；渲染宿主只上报节点终态；新宿主启动结算把未开始步骤记 `skipped`，已越过派发边界的记 `unknown` 并保留原 `HOST_RESTARTED` Run 失败语义，不自动重试。
+- 操作与事件：`run.recoveryPrecheck` 为只读操作，不联网、不写库、不写恢复历史，沿用 `agent.access.started/completed/failed`（operation=run.recoveryPrecheck）；`run.recover` 为写操作，需要幂等键并受项目占用保护（operation=run.recover）。原单取回新增 `agent.run_recovery.started/completed`，只允许 `recoverable/manual/recovered/pending/failed/blocked` 计数与 `outcome/code` 枚举，不记录供应商任务号、网关任务 ID、提示词、URL 或密钥。视频恢复复用 `task.control.started/completed`，图片恢复复用 `media.download_*` 与 `media.persist_*`；原单取回绝不调用新的生成提交，缺少供应商任务号或无执行计划的历史失败 Run 返回 `MANUAL_RECONCILIATION_REQUIRED`。日志失败不改变取回结果。
+- 验证与边界：[台账与编排测试](../test/external-run-recovery.test.ts)、[注册操作测试](../test/external-run-recovery-service.test.ts)、[断点接线与作用域传播测试](../test/external-run-ledger-wiring.test.ts)、[图片/语音原任务取回测试](../test/gateway-original-task-recovery.test.ts)共 29 项通过；测试覆盖步骤状态收敛、只读预检零写入、缺任务号人工核对、孤儿 Run 保守结算、主机失败但网关结果未知的调用仍需人工核对、图片/语音仅 GET 取回与幂等复用、连接漂移/任务号不匹配拒绝及诊断白名单。视频取回复用既有 `controlVideoTask` 测试，仅验证了编排路由与既有控制路径；真实供应商、真实 Electron/MCP 调用、断电与安装包未在本包验收。千问/火山配音在请求边界记录断点但不支持原任务取回，中断后走人工核对；MiniMax 语音仅支持原任务查询取回，不补造新生成。
+
+## 声明式 custom-http 图片模型接入（B，2026-12-31）
+
+- 协议与配置边界：模型目录新增 `protocol=custom-http`（声明 `custom-http@1`，仅 `image.generate` 文生图）。声明只描述固定 HTTPS JSON 同步请求或“提交→轮询→取图”，占位符仅 `prompt/model/size/aspectRatio`（轮询路径为 `taskId`），响应字段按 JSON Path 读取 URL/Base64 图片。首版拒绝参考图、图片编辑、视频、语音、文本、向量、multipart、WebSocket、自定义签名、脚本、表达式与远程脚本，统一返回稳定错误码 `UNSUPPORTED_PROTOCOL_FEATURE`；配置格式错误为 `INVALID_CUSTOM_HTTP_CONFIG`。声明、响应体、图片地址与密钥不进入日志；连接摘要加入声明内容，映射变化会清除验证与绑定并阻断旧回执按新映射取回。
+- 安全与网络：主进程独立驱动只使用受管 HTTPS 传输——固定 `redirect` 不跟随，阻止本机、内网、链路本地与云元数据地址，连接时对 DNS 解析结果复核以防重绑定；响应与图片有字节上限；图片 URL 下载不带任何鉴权头或连接头，若 URL 含密钥、私网字面地址或非 HTTPS 则拒绝。API Key 仅由运行时放入 `Authorization: Bearer` 或声明指定的单个请求头；已保存连接头不得覆盖鉴权或传输管理头。提交前经 `withGenerationReceipt` 占用回执：明确 4xx/401/403 拒绝释放预约，超时、网络中断、5xx/408/409 或 2xx 后解析/下载失败保持未知并禁止换幂等键重发；异步任务拿到任务号后立即持久化，后续重试或超时只轮询原任务，不再提交新请求。
+- 日志与事件：复用网关既有 `model.request.started/completed/failed`、`model.request.accepted`（异步任务号，仅经诊断白名单的 `upstreamTaskId`）、`model.request.attempt_failed`、`media.download_started/completed/failed`、`media.persist_started/completed/failed`，以及外部接入 `agent.access.*`。`model.customHttp.validateConfig/importCurl` 为纯离线操作，不联网、不读写凭据与存储，仅走 `agent.access.*` 调度事件，不记录声明正文或 cURL 原文。`custom-http` 连接不发送通用只读探测（`provider.testConnection` / `provider.probe` / `model.discover` 不发起网络请求），真实验证必须走 `model.validate`（`confirmNetwork`+`confirmCost`）并执行一次声明的真实生图请求；验证用的测试图不写入项目媒体库。日志写入失败不改变业务结果。
+- 验证与边界：[协议与 cURL 离线测试](../test/custom-http-protocol.test.ts) 14 项、[运行时协议与验证适配器测试](../test/custom-http-runtime.test.ts) 10 项、[模型目录宿主与网关集成测试](../test/custom-http-gateway.test.ts) 6 项、[外部接入操作测试](../test/custom-http-external-access.test.ts) 2 项通过；测试覆盖同步 URL/Base64、异步提交/轮询/原任务恢复、失败与未知回执语义、DNS/字面私网地址阻断、跨域不转发密钥、验证前不开放、声明变更清验证与绑定、日志脱敏。**未做**真实第三方 `custom-http` 供应商、真实 Electron 界面点击、原生 CLI/MCP 进程与安装包验收；原生 HTTPS 连接与 DNS 连接时复核通过代码走查与字面地址单测覆盖，未在真实公网供应商上实测。C2 `run.resume` 见下一节。
+
+## 未完成步骤安全续跑（C2，2026-12-31）
+
+- 原任务取回返回 blocked 或 manual 时，CLI/MCP 统一在 run-resume-precheck 拒绝，桌面不接收续跑。复用已有续跑失败终态与 MANUAL_RECONCILIATION_REQUIRED，不附加原回执、密钥或请求正文。回归见 test/external-run-resume.test.ts 的 ToAPIS blocked 与两类图片 pending 分支。
+
+- 数据边界：迁移 M58 为执行计划增加 `attempt`、`recovery_revision`、`inputs_declared`、`last_resume_at`，为调用台账增加 `attempt`，新增 `external_run_resume_history`（只存任务/项目、attempt、outcome、稳定错误码与计数 JSON）。不记录步骤输入正文、提示词、供应商任务号、URL 或密钥；修订号在任何断点/恢复/续跑写入时推进，用于拒绝过期客户端。
+- 行为与日志：`run.resume` 为写操作，需新幂等键与 `confirmPaidRerun=true`。先复用 C1 原任务取回；无原任务号返回 `MANUAL_RECONCILIATION_REQUIRED`，原任务仍在处理返回 `ORIGINAL_TASK_PENDING`。原子占用沿用原 `taskId` 将 `failed/cancelled→running`、`attempt+1`，仅重置非成功步骤。新增 `agent.run_resume.started/completed`，仅记 `attempt`、`reused`、`rerun` 计数与 `outcome/code` 枚举；原任务核对复用 `agent.run_recovery.*`，调度复用 `agent.access.*`，不记录节点/提示词/输入/供应商任务号/URL/密钥。日志失败不改变续跑结果。
+- 验证与边界：[续跑操作与台账测试](../test/external-run-resume.test.ts) 8 项、[渲染层续跑跳过测试](../test/external-run-resume-renderer.test.ts) 2 项通过，覆盖付费确认、同 taskId 增 attempt、已成功步骤复用且不再执行、画布范围哈希、临时输入/图版本/修订号拒绝、双客户端互斥、旧网关回执只能沿用不能换新、在途原任务拒绝且不联系宿主、宿主明确拒绝后恢复失败态；既有恢复回归 29 项、渲染层工作流/桌面桥回归 54 项通过。**未做**真实 Electron 界面点击、原生 CLI/MCP 进程、安装包、真实供应商中断续跑与断电验收。
+
 本文件区分现行诊断边界与逐批历史证据；下方每个日期的测试和计数只对当时的快照、范围和环境有效。事件名及属性以[注册表](../src/shared/observability/events.ts)为准；行为约束见[日志规范](../LOGGING_SPEC.md)。变更的定位/日志入口与业务真值不是同一回事。
 
 ## 当前定位表（执行、持久化与恢复）

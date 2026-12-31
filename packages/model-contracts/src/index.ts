@@ -74,7 +74,8 @@ export const ConnectionProtocolSchema = z.enum([
   'toapis',
   'vidu-cli',
   'dreamina-cli',
-  'custom'
+  'custom',
+  'custom-http'
 ])
 export type ConnectionProtocol = z.infer<typeof ConnectionProtocolSchema>
 

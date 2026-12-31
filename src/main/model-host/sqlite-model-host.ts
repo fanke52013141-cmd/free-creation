@@ -1,6 +1,13 @@
 import { ChatCheckSchema, ChatControlsSchema, type ModelValidationKey } from '@free-creation/model-contracts'
 import { isRelayImageBase, isRelayImageModel, relayImageCapability } from '../../shared/relay-image'
 import { relayEnvSecret } from '../gateway/relay-image-env'
+import {
+  customHttpConfigIssues,
+  customHttpHeadersIssue,
+  customHttpLiteralUrlIssue,
+  stableJsonStringify,
+  type CustomHttpDeclaration
+} from '../../shared/custom-http'
 // Desktop host for the new model module. It starts from its own tables and never reads or
 // converts the legacy gateway providers table. Provider adapters receive secrets only through
 // readSecretForRequest(); renderer and model catalog callers only receive the redacted Connection shape.
@@ -175,10 +182,21 @@ export class SqliteModelHost
     if (isRelayImageBase(nextUrl) && (nextApiKey || Object.keys(input.headers ?? {}).length ||
       !['custom', 'openai-compatible', 'openai'].includes(input.protocol) || input.metadata?.adapterId !== undefined))
       throw new Error('此图片连接使用环境密钥和固定协议，请勿输入密钥、自定义头或适配器')
-    const metadata = { ...input.metadata }
+    const metadata = { ...input.metadata } as Record<string, unknown>
     // Only the signed-in local CLI can establish an account identity. It is not
     // caller-controlled metadata, and a rename must not silently unbind it.
     delete metadata.dreaminaAccountFingerprint
+    if (input.protocol === 'custom-http') {
+      const literalIssue = customHttpLiteralUrlIssue(nextUrl)
+      if (literalIssue) throw new Error(`UNSUPPORTED_PROTOCOL_FEATURE: ${literalIssue}`)
+      const issues = customHttpConfigIssues(metadata.customHttp)
+      if (issues.length) throw new Error(`${issues[0]!.code}: ${issues[0]!.message}`)
+      const declaration = metadata.customHttp as CustomHttpDeclaration
+      const headerIssue = customHttpHeadersIssue(input.headers, declaration)
+      if (headerIssue) throw new Error(`UNSUPPORTED_PROTOCOL_FEATURE: ${headerIssue}`)
+    } else if (metadata.customHttp !== undefined) {
+      throw new Error('UNSUPPORTED_PROTOCOL_FEATURE: 只有协议为 custom-http 的连接可以携带 customHttp 声明')
+    }
     if (isCliMediaProtocol(input.protocol)) {
       if (Object.keys(input.headers ?? {}).length || metadata.adapterId !== undefined)
         throw new Error('本机 CLI 不接受自定义请求头或协议适配器')
@@ -229,9 +247,11 @@ export class SqliteModelHost
     } else {
       secret = existing?.secret_ref ?? null
     }
+    const previousMetadata = json<Record<string, unknown>>(existing?.metadata_json ?? '{}', {})
+    const customHttpChanged = Boolean(existing && stableJsonStringify(previousMetadata.customHttp) !== stableJsonStringify(metadata.customHttp))
     const connectionChanged = Boolean(existing && (
       existing.protocol !== input.protocol || existing.base_url !== nextUrl ||
-      existing.headers_json !== nextHeaders || Boolean(input.apiKey?.trim())
+      existing.headers_json !== nextHeaders || Boolean(input.apiKey?.trim()) || customHttpChanged
     ))
     const toolCallingRevision = (existing?.agent_tool_calling_revision ?? 0) + Number(connectionChanged)
     this.db.prepare(`INSERT INTO model_connections (id, name, protocol, base_url, secret_ref, headers_json, metadata_json, enabled, created_at, updated_at, agent_tool_calling_revision)
@@ -254,8 +274,23 @@ export class SqliteModelHost
 
   saveModel(input: ModelCatalogModelInput): ModelDefinition {
     if (!input.capabilities.length) throw new Error('模型至少需要声明一项调用能力')
-    const connection = this.db.prepare('SELECT id, protocol, base_url FROM model_connections WHERE id = ?').get(input.connectionId) as { id: string; protocol: string; base_url: string } | undefined
+    const connection = this.db.prepare('SELECT id, protocol, base_url, metadata_json FROM model_connections WHERE id = ?').get(input.connectionId) as { id: string; protocol: string; base_url: string; metadata_json: string } | undefined
     if (!connection) throw new Error('模型连接不存在')
+    if (connection.protocol === 'custom-http') {
+      const declaration = json<Record<string, unknown>>(connection.metadata_json, {}).customHttp
+      if (customHttpConfigIssues(declaration).length)
+        throw new Error('UNSUPPORTED_PROTOCOL_FEATURE: 自定义 HTTP 连接声明无效，请先重新保存连接')
+      if (
+        input.capabilities.some(
+          (capability) =>
+            capability.operation !== 'image.generate' ||
+            capability.acceptedAssetKinds.length > 0 ||
+            capability.producedAssetKinds.some((kind) => kind !== 'image' && kind !== 'binary')
+        ) ||
+        input.capabilities.length !== 1
+      )
+        throw new Error('UNSUPPORTED_PROTOCOL_FEATURE: 自定义 HTTP 首版仅支持 text-to-image（image.generate，无参考图）')
+    }
     if (isRelayImageBase(connection.base_url)) {
       if (!isRelayImageModel(input.modelId) || input.capabilities.some(c => c.operation !== 'image.generate' || c.acceptedAssetKinds.length))
         throw new Error('该图片接口仅接受列出的五个模型和文生图能力')

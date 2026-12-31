@@ -1,6 +1,7 @@
 // 核心数据模型（双进程共享单一事实源，见《技术框架与规范》§4）
 
 import type { WorkspaceProfile } from '../workspace-profile'
+import type { ProjectCreativeProfile } from '../project-creative'
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from '../dreamina-models'
 import { QIANWEN_WEB_VIDEO_MODELS } from '../qianwen-web-models'
 import { VIDU_BASE_URL } from '../vidu-cli'
@@ -213,6 +214,8 @@ export interface ProjectFile {
   tldrawSnapshot?: unknown
   /** Optional for backwards compatibility with existing project files. */
   workspaceProfile?: WorkspaceProfile
+  /** 项目创作档案（项目说明书 + 视觉参考锚点）；旧项目缺省按空白档案解释。 */
+  creativeProfile?: ProjectCreativeProfile
 }
 
 export interface MediaAsset {
@@ -331,6 +334,7 @@ export type ProviderSpecId =
   | 'dreamina'
   | 'qianwen-web'
   | 'vidu'
+  | 'custom-http'
 
 export interface ProviderConfig {
   /** Exact, verified migrated connection only. Never match accounts by model name. */
@@ -339,6 +343,8 @@ export interface ProviderConfig {
   dreaminaAccountFingerprint?: string
   /** Main-only catalog headers. Never expose them in ProviderSummary. */
   headers?: Record<string, string>
+  /** Main-only declarative mapping for `custom-http@1`; never projected to summaries/logs. */
+  customHttp?: import('../custom-http').CustomHttpDeclaration
   id: string
   name: string
   specId: ProviderSpecId

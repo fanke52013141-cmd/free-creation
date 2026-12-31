@@ -141,6 +141,11 @@ export const IPC = {
     create: 'project:create',
     clone: 'project:clone',
     saveWorkspaceProfile: 'project:workspace-profile:save',
+    creativeGet: 'project:creative:get',
+    creativeUpdate: 'project:creative:update',
+    creativeAnchorUpsert: 'project:creative:anchor-upsert',
+    creativeAnchorConfirm: 'project:creative:anchor-confirm',
+    creativeAnchorDisable: 'project:creative:anchor-disable',
     getConcurrency: 'project:generation-concurrency:get',
     setConcurrency: 'project:generation-concurrency:set',
     concurrencyChanged: 'project:generation-concurrency:changed',
@@ -1179,6 +1184,8 @@ export interface GenerationScope {
   iteration?: IterationIdentity
   index?: number
   count?: number
+  /** 外部 Run 任务 ID；主进程据此在付费提交前写断点台账。 */
+  externalTaskId?: string
 }
 
 export interface ImageGenerateInput {
@@ -1221,6 +1228,8 @@ export interface ImageEditInput {
 
 export interface VideoSubmitInput {
   iteration?: IterationIdentity
+  /** 外部 Run 任务 ID；主进程据此在付费提交前写断点台账。 */
+  externalTaskId?: string
   flowCommand?: import('../agent-flow/commands').CommandLease
   projectId: string
   nodeId: string

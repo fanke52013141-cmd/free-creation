@@ -92,10 +92,13 @@ export async function planWholeCanvas(editor: Editor, projectId: string): Promis
 
 type WholeCanvasAdmission = {
   onExternalCommit?: import('@shared/agent-access/verify').RecordExternalCommit
+  externalTaskId?: string
   expectedGraphVersion: number
   expectedScopeHash: string
   getGraphVersion: () => number
   abortSignal: AbortSignal
+  /** 安全续跑：已成功步骤复用持久输出并跳过；出现即为续跑模式，不再弹 GUI 费用/输入确认。 */
+  resumeCompletedNodeIds?: readonly string[]
 }
 
 export function assertWholeCanvasAdmission(
@@ -121,13 +124,21 @@ export async function runAdmittedWholeCanvas(
   const plan = prepared ?? (await planWholeCanvas(editor, projectId))
   const assertCurrent = (): void => assertWholeCanvasAdmission(plan, args)
   if (args.abortSignal.aborted) return 'cancelled'
+  const resumeMode = args.resumeCompletedNodeIds !== undefined
   // The GUI whole-run kernel is the sole execution authority: full fee consent,
   // input dialogs, human waits, previous unknown supplier receipts, and DAG scheduling.
   return runWorkflow(
     editor,
     projectId,
     providers,
-    { ...guiWorkflowInputOptions, abortSignal: args.abortSignal, onExternalCommit: args.onExternalCommit },
+    {
+      ...(resumeMode ? {} : guiWorkflowInputOptions),
+      ...(resumeMode ? { confirmPaidRerun: true, inputs: [] } : {}),
+      abortSignal: args.abortSignal,
+      onExternalCommit: args.onExternalCommit,
+      ...(args.externalTaskId ? { externalTaskId: args.externalTaskId } : {}),
+      ...(resumeMode ? { resumeCompletedNodeIds: args.resumeCompletedNodeIds } : {})
+    },
     { graph: plan.graph, assertCurrent }
   )
 }
