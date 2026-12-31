@@ -24,7 +24,7 @@ return d}
 async function rowCase(channel,scenario){
 const row={channel,scenario,status:'running',steps:[]};evidence.rows.push(row);dump()
 const d=fs.mkdtempSync(path.join(os.tmpdir(),'canvas-v07-'+channel+'-')),cap='v-seven-'+channel+'-'+scenario
-let ses=null,mcp=null,pid,id,aux,asset,oldRun,oldSig,oldEdges,oldAsset,oldReferenceCounts,anchor,beforeToken,shotNum=0,heldProvider=null
+let ses=null,mcp=null,pid,id,aux,asset,oldRun,oldSig,oldEdges,oldAsset,oldReferenceCounts,anchor,beforeToken,shotNum=0,heldProvider=null,heldModelKey=null,heldTag=null
 const cc=async(op,x)=>ok(await cli(d,op.split('.'),x),op)
 const raw=async(op,x)=>channel==='mcp'?await mcp.call(op,x):(await cli(d,op.split('.'),x)).response
 const read=async(op,x)=>channel==='mcp'?mcpOk(await mcp.call(op,x),op):await cc(op,x)
@@ -68,30 +68,38 @@ const expectSaved=async(m,v)=>{
  record(row,'exact upgrade writes',{from:v,to:after.version,mainCompleted:events.length,settled:true})
 }
 const undo=async()=>{if(channel==='gui'){await ses.page.keyboard.press('Control+z');await ses.page.keyboard.press('Control+s')}else{const z=await read('canvas.history',{projectId:pid,expectedGraphVersion:await gv(),direction:'undo'});assert.equal(z.saved,true);assert.equal(z.direction,'undo')}}
-try{await start();pid=(await cc('project.create',{name:'[TEST] V07 '+channel+' '+scenario})).meta.id;await cc('project.open',{projectId:pid});record(row,'synthetic project',pid)
-asset=await ses.page.evaluate(async pid=>{const c=document.createElement('canvas');c.width=c.height=16;const ctx=c.getContext('2d');ctx.fillStyle='#225588';ctx.fillRect(0,0,16,16);const blob=await new Promise(r=>c.toBlob(r,'image/png'));const ret=await window.api.importMediaBuffer({projectId:pid,name:'synthetic-v07.png',mime:'image/png',data:new Uint8Array(await blob.arrayBuffer())});if(!ret.ok)throw Error('media import failed');return ret.data},pid)
-const one=manifest(cap,'1.0',asset,false),two=manifest(cap,'2.0',asset,false),three=manifest(cap,'3.0',asset,false),wait=manifest(cap,'4.0',asset,true),waitNext=manifest(cap,'5.0',asset,true)
-let runningManifest=null,runningNext=null
+try{await start();
 if(scenario==='running'){
+ // Settings must be persisted BEFORE normal CanvasEditor mount. The native
+ // driver uses the real settings IPC, not the UI's store-refresh callback;
+ // configuring after mount gave three MODEL_NOT_BOUND/zero-business-HTTP reds.
+ await ses.page.getByRole('button',{name:'新建项目',exact:true}).waitFor()
  // Real local synthetic model service only, under the hosted firewall. The
  // validation call uses no real key/provider, no real charge or human gate.
- const {heldLocalProvider,TAG}=require('./held-local-provider.cjs');heldProvider=await heldLocalProvider()
+ const {heldLocalProvider,TAG}=require('./held-local-provider.cjs');heldProvider=await heldLocalProvider();heldTag=TAG
  const endpoint=new URL(heldProvider.baseURL);assert.equal(endpoint.protocol,'http:');assert.equal(endpoint.hostname,'127.0.0.1')
  const saved=await ses.page.evaluate(input=>window.api.gateway.saveProvider(input),{name:'QA held localhost',specId:'relay',baseURL:heldProvider.baseURL,apiKey:heldProvider.apiKey,models:[{id:'gpt-4o-mini',name:'gpt-4o-mini',modality:'text'}]});assert(saved.ok);assert.equal(saved.data.baseURL,heldProvider.baseURL)
  const defs=await ses.page.evaluate(providerId=>window.api.models.listDefinitions(providerId),'legacy-'+saved.data.id);assert(defs.ok);const definition=defs.data.find(x=>x.modelId==='gpt-4o-mini');assert(definition)
  const validated=await ses.page.evaluate(input=>window.api.models.validate(input),{connectionId:definition.connectionId,modelDefinitionId:definition.id,operation:'text.generate',allowCost:true});assert(validated.ok);assert.equal(validated.data.status,'verified')
  const binding=await ses.page.evaluate(input=>window.api.models.saveBinding(input),{featureKey:'text.process',connectionId:definition.connectionId,modelDefinitionId:definition.id,operation:'text.generate'});assert(binding.ok)
  assert(heldProvider.counts().validation>0);assert.equal(heldProvider.counts().started,0);assert.equal(heldProvider.counts().errors,0);heldProvider.sealValidation()
+ heldModelKey=saved.data.id+'::gpt-4o-mini'
+ record(row,'synthetic localhost validated',{loopback:true,validationRequests:heldProvider.counts().validation,realCosts:false})
+}
+pid=(await cc('project.create',{name:'[TEST] V07 '+channel+' '+scenario})).meta.id;await cc('project.open',{projectId:pid});record(row,'synthetic project',pid)
+asset=await ses.page.evaluate(async pid=>{const c=document.createElement('canvas');c.width=c.height=16;const ctx=c.getContext('2d');ctx.fillStyle='#225588';ctx.fillRect(0,0,16,16);const blob=await new Promise(r=>c.toBlob(r,'image/png'));const ret=await window.api.importMediaBuffer({projectId:pid,name:'synthetic-v07.png',mime:'image/png',data:new Uint8Array(await blob.arrayBuffer())});if(!ret.ok)throw Error('media import failed');return ret.data},pid)
+const one=manifest(cap,'1.0',asset,false),two=manifest(cap,'2.0',asset,false),three=manifest(cap,'3.0',asset,false),wait=manifest(cap,'4.0',asset,true),waitNext=manifest(cap,'5.0',asset,true)
+let runningManifest=null,runningNext=null
+if(scenario==='running'){
  const toNode=(spec,type,nid,x,extra)=>({id:nid,nodeType:type,contractVersion:spec.contractVersion,title:'QA '+nid,dx:x,dy:0,w:340,h:260,...extra,ports:[...spec.ports.in,...spec.ports.out].map(({id,name,dir,type,required,cardinality,schema})=>({id,name:name||id,dir,type,required,cardinality,...(schema?{schemaRef:{id:schema.split('@')[0],version:Number(schema.split('@')[1])}}:{})}))})
  const txt=await cc('node.type.get',{typeId:'text',includeInputContracts:true}),ai=await cc('node.type.get',{typeId:'ai-process',includeInputContracts:true})
  runningManifest=manifest(cap,'4.0',asset,false)
- runningManifest.graph.nodes.push(toNode(txt,'text','held-input',400,{text:TAG}),toNode(ai,'ai-process','held-ai',800,{config:JSON.stringify({modelKey:saved.data.id+'::gpt-4o-mini',system:'Return the synthetic local response.',mode:'text'})}))
+ runningManifest.graph.nodes.push(toNode(txt,'text','held-input',400,{text:heldTag}),toNode(ai,'ai-process','held-ai',800,{config:JSON.stringify({modelKey:heldModelKey,system:'Return the synthetic local response.',mode:'text'})}))
  runningManifest.graph.edges.push({from:{nodeId:'held-input',portId:'out-text'},to:{nodeId:'held-ai',portId:'in-text'}})
  runningManifest.outputs.push({id:'response',label:'Held response',type:'text',required:true,cardinality:'one',source:{nodeId:'held-ai',portId:'out-text'}})
  runningManifest.dependencies.push({kind:'node',id:'text',contractVersion:txt.contractVersion},{kind:'node',id:'ai-process',contractVersion:ai.contractVersion})
  runningManifest.executionPolicy={timeoutMs:120000,maxConcurrency:2,maxDepth:5,maxExpandedNodes:40,maxExpandedEdges:120}
  runningNext={...structuredClone(runningManifest),version:'5.0'}
- record(row,'synthetic localhost validated',{loopback:true,validationRequests:heldProvider.counts().validation,realCosts:false})
 }
 for(const m of [one,two,three,...(scenario==='busy'?[wait,waitNext]:scenario==='running'?[runningManifest,runningNext]:[])])await cc('composite.publish',{manifest:m})
 const created=await patch([{action:'node.create',ref:'src',nodeType:'composite',title:'V07 原实例',x:80,y:110,config:{capabilityId:cap,version:'1.0'}},{action:'node.create',ref:'sink',nodeType:'image-crop',title:'V07 下游',x:470,y:110,config:{mode:'rect',rect:{x:0,y:0,width:1,height:1}}},{action:'node.create',ref:'anchor',nodeType:'image',title:'V07 原资源引用',x:80,y:560,media:{mediaId:asset.id}},{action:'edge.create',from:{nodeId:'src',portId:'out-poster'},to:{nodeId:'sink',portId:'in-image'}}]);id=created.created.find(o=>o.ref==='src').nodeId;aux=created.created.find(o=>o.ref==='sink').nodeId;anchor=created.created.find(o=>o.ref==='anchor').nodeId
