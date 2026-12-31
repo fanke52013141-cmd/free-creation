@@ -1,5 +1,7 @@
+import { usePlanFeature } from './use-plan-feature'
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
+import {resolveFlowNodeDimensions,flowNodeCapabilityRef} from '@shared/agent-flow/flow-graph'
 import type { FlowGraphPreview } from '@shared/agent-flow/flow-graph-compiler'
 import type {
   CompositeResolutionMap,
@@ -104,6 +106,7 @@ export function FlowGraphPreviewPanel({
   projectId: string
 }): JSX.Element | null {
   const [previews, setPreviews] = useState<UnifiedPreview[]>([])
+  const planEnabled=usePlanFeature(projectId,previews.some(p=>!isPatchPreview(p)&&p.state==='preview'&&Boolean(p.planRevision)))
   const [busy, setBusy] = useState<{ id: string; action: 'confirm' | 'discard' } | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [stale, setStale] = useState<Record<string, string>>({})
@@ -160,8 +163,11 @@ export function FlowGraphPreviewPanel({
       const pending = previewsRef.current.some((preview) => preview.state === 'preview')
       timer = setTimeout(tick, pending ? 1500 : 5000)
     }
+    const onPlan = () => { if (!stopped) void refresh().catch(() => {}) }
+    window.addEventListener('flow-plan-preview-updated',onPlan)
     void tick()
     return () => {
+      window.removeEventListener('flow-plan-preview-updated',onPlan)
       stopped = true
       clearTimeout(timer)
     }
@@ -192,7 +198,7 @@ export function FlowGraphPreviewPanel({
     Object.prototype.hasOwnProperty.call(stale, preview.buildId) && stale[preview.buildId] === preview.semanticRevision
 
   const confirm = async (preview: UnifiedPreview): Promise<void> => {
-    if (isStalePreview(preview) || !begin(preview.buildId, 'confirm')) return
+    if ((!isPatchPreview(preview) && preview.planRevision && !planEnabled) || isStalePreview(preview) || !begin(preview.buildId, 'confirm')) return
     try {
       if (isPatchPreview(preview)) {
         await ensureCanvasSaved(projectId)
@@ -285,19 +291,30 @@ export function FlowGraphPreviewPanel({
         const deletion = isPatchPreview(preview) && (preview.summary.nodeDeleted > 0 ||
           preview.summary.edgeDeleted > 0 || Boolean(preview.deletionImpact?.edges.length))
         return (
-          <div className="flow-graph-preview-panel-item" key={preview.buildId} aria-busy={confirming || discarding}>
+          <div className="flow-graph-preview-panel-item" key={preview.buildId} data-plan-revision={!isPatchPreview(preview) ? preview.planRevision?.revision : undefined} aria-busy={confirming || discarding}>
             <div className="flow-graph-preview-panel-item-head">
               {pending.length > 1 && <span>提案 {index + 1} / {pending.length}</span>}
               <strong title={title} tabIndex={title.length > 24 ? 0 : undefined}>{title}</strong>
               <span className={deletion ? 'is-destructive' : undefined}>{metaText}</span>
             </div>
+            {!isPatchPreview(preview) && preview.planRevision && <details>
+              <summary>查看方案 v{preview.planRevision.revision} 的阶段、输入与参与方式</summary>
+              <ol>{preview.graph.nodes.filter(n=>!n.toolOf).map(n=>{
+                const role=resolveFlowNodeDimensions(n)
+                const fields=[...new Set(n.scopedInputs?.selectors.map(x=>x.sourceStageKey+':'+x.sourcePortId+'.'+x.path)??[])]
+                return <li key={n.nodeId}><strong>{n.title}</strong> · {role.executor==='human'?'人工':role.executor==='mixed'?'人机协作':n.kind==='capability'?'工具':'AI'} · {role.decider==='human'?'等人确认':role.decider==='ai-review'?'AI 审核':'无需采用确认'}
+                  <div>输入：{fields.join('、')||'运行时由人提供'}</div>
+                  <div>交付：{n.completion} · {role.executor==='human'||flowNodeCapabilityRef(n)?.id==='text-pass'?'无模型费用':'运行成本待确认'}</div>
+                </li>
+              })}</ol>
+            </details>}
             {isPatchPreview(preview) && <PatchChanges preview={preview} editor={editor} />}
             {errors[preview.buildId] && <div className="flow-graph-preview-panel-error" role="alert" data-preview-error-id={preview.buildId}>{errors[preview.buildId]}</div>}
             <div className="flow-graph-preview-panel-actions">
               <button
                 type="button"
                 className="flow-graph-preview-confirm"
-                disabled={busy !== null || isStale}
+                disabled={busy !== null || isStale || (!isPatchPreview(preview) && Boolean(preview.planRevision) && !planEnabled)}
                 onClick={() => void confirm(preview)}
               >
                 {confirming ? '提交中…' : isStale ? '提案已失效' : '确认落画布'}

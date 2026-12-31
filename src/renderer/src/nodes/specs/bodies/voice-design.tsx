@@ -26,6 +26,13 @@ import {
   type VoiceDesignConfig
 } from '@shared/voice-design'
 import {
+  QIANWEN_DEFAULT_DESIGN_PREVIEW,
+  QIANWEN_DESIGN_PREVIEW_MAX,
+  QIANWEN_DESIGN_PREVIEW_MIN,
+  isValidQianwenPrefix,
+  qianwenSupportsDesign
+} from '@shared/qianwen-tts'
+import {
   clearSelectedMediaHistory,
   InlineNoModelHint,
   MediaFileActions,
@@ -76,12 +83,12 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
       if (current) setResolvedBinding({ featureKey, selectedModelKey, providers, bindings, available })
     }
     void resolveFeatureOption(rendererGateway, providers, featureKey, 'voice.design', selectedModelKey)
-      .then((option) => resolved(option?.provider.specId === 'minimax'), () => resolved(false))
+      .then((option) => resolved(option?.provider.specId === 'minimax' || option?.provider.specId === 'qianwen'), () => resolved(false))
     return () => { current = false }
   }, [providersLoaded, providers, bindings, featureKey, selectedModelKey])
 
-  // voice_design 的请求体没有 model 字段；这里按供应商选择 MiniMax 账号，
-  // 内部取一个已配置的音频模型用于模型网关的 voice.design 能力路由。
+  // MiniMax 的 voice_design 请求体不带 model，选供应商即可；千问必须把 target_model 发给服务端，
+  // 且下游合成模型必须与创建时的 target_model 一致，因此千问侧精确到「连接 + 模型」。
   const minimaxProviders = providers.flatMap((provider) => {
     if (provider.specId !== 'minimax') return []
     const model = provider.models.find(
@@ -90,6 +97,38 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
     )
     return model ? [{ provider, model }] : []
   })
+  const qianwenTargets = providers.flatMap((provider) => {
+    if (provider.specId !== 'qianwen') return []
+    return provider.models
+      .filter((item) => item.modality === 'audio' && qianwenSupportsDesign(item.id) && (!item.operations || item.operations.includes('voice.design')))
+      .map((model) => ({ provider, model }))
+  })
+  const [channelDraft, setChannelDraft] = useState<'minimax' | 'qianwen'>('minimax')
+  const providerSpec = providers.find((item) => item.id === config.providerId)?.specId
+  const channel: 'minimax' | 'qianwen' = providerSpec === 'qianwen' ? 'qianwen' : providerSpec === 'minimax' ? 'minimax' : channelDraft
+  const activeTargets = channel === 'qianwen' ? qianwenTargets : minimaxProviders
+  const optionValue = (item: (typeof activeTargets)[number]): string =>
+    channel === 'qianwen' ? `${item.provider.id}::${item.model.id}` : item.provider.id
+  const desiredKey = channel === 'qianwen' ? `${config.providerId}::${config.modelId}` : config.providerId
+  const selectValue = activeTargets.some((item) => optionValue(item) === desiredKey) ? desiredKey : ''
+
+  const switchChannel = (next: 'minimax' | 'qianwen'): void => {
+    setChannelDraft(next)
+    const list = next === 'qianwen' ? qianwenTargets : minimaxProviders
+    const first = list[0]
+    updateConfig({
+      providerId: first?.provider.id ?? '',
+      modelId: first?.model.id ?? '',
+      ...(next === 'qianwen' && (config.previewText.length < QIANWEN_DESIGN_PREVIEW_MIN || config.previewText.length > QIANWEN_DESIGN_PREVIEW_MAX)
+        ? { previewText: QIANWEN_DEFAULT_DESIGN_PREVIEW }
+        : {})
+    })
+    markUndoPoint(editor, 'voice-design-channel')
+  }
+
+  const previewInvalid = channel === 'qianwen' && (config.previewText.length < QIANWEN_DESIGN_PREVIEW_MIN || config.previewText.length > QIANWEN_DESIGN_PREVIEW_MAX)
+  const prefixInvalid = channel === 'qianwen' && Boolean(config.voiceId.trim()) && !isValidQianwenPrefix(config.voiceId.trim())
+  const promptTooLong = channel === 'qianwen' && draft.length > 500
   const voiceId = designedVoiceId(shape)
   // 操作节点不持久化 mediaPath：卡内结果区读本次成功运行的 nodeResult。
   const resultMedia = selectedSuccessMediaResult(shape)
@@ -173,6 +212,9 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
   const canGenerate =
     Boolean(draft.trim()) &&
     Boolean(config.previewText.trim()) &&
+    !previewInvalid &&
+    !prefixInvalid &&
+    !promptTooLong &&
     resolvedBinding?.featureKey === featureKey &&
     resolvedBinding.selectedModelKey === selectedModelKey &&
     resolvedBinding.providers === providers &&
@@ -182,27 +224,48 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
   return (
     <div className="node-tts node-voice-design">
       <div className="tts-section voice-design-provider-section">
-        <NodeSectionTitle>MiniMax 供应商</NodeSectionTitle>
+        <NodeSectionTitle>音色设计平台</NodeSectionTitle>
         <AppSelect
-          className="gen-select voice-design-provider-select"
-          aria-label="MiniMax 供应商"
-          value={config.providerId}
+          className="gen-select small"
+          aria-label="音色设计平台"
+          value={channel}
           onPointerDown={(e) => e.stopPropagation()}
-          onChange={(e) => {
-            const selected = minimaxProviders.find((item) => item.provider.id === e.target.value)
-            if (selected)
-              updateConfig({ providerId: selected.provider.id, modelId: selected.model.id })
-          }}
+          onChange={(e) => switchChannel(e.target.value === 'qianwen' ? 'qianwen' : 'minimax')}
         >
-          <option value="">{providersLoaded ? '选择 MiniMax 供应商…' : '加载中…'}</option>
-          {minimaxProviders.map(({ provider }) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.name}
-            </option>
-          ))}
+          <option value="minimax">MiniMax</option>
+          <option value="qianwen">千问 AI 平台（北京地域）</option>
         </AppSelect>
-        {providersLoaded && !minimaxProviders.length && (
-          <InlineNoModelHint text="尚未配置 MiniMax 供应商" />
+        <div className="tts-options speech-field-row" style={{ marginTop: 6 }}>
+          <label className="opt-label">{channel === 'qianwen' ? '目标模型' : '供应商'}</label>
+          <AppSelect
+            className="gen-select voice-design-provider-select"
+            aria-label={channel === 'qianwen' ? '千问目标模型' : 'MiniMax 供应商'}
+            value={selectValue}
+            onPointerDown={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const selected = activeTargets.find((item) => optionValue(item) === e.target.value)
+              if (selected) {
+                updateConfig({
+                  providerId: selected.provider.id,
+                  modelId: selected.model.id,
+                  ...(channel === 'qianwen' && previewInvalid ? { previewText: QIANWEN_DEFAULT_DESIGN_PREVIEW } : {})
+                })
+              }
+            }}
+          >
+            <option value="">{providersLoaded ? (channel === 'qianwen' ? '选择千问目标模型…' : '选择 MiniMax 供应商…') : '加载中…'}</option>
+            {activeTargets.map((item) => (
+              <option key={optionValue(item)} value={optionValue(item)}>
+                {channel === 'qianwen' ? `${item.provider.name} · ${item.model.id}` : item.provider.name}
+              </option>
+            ))}
+          </AppSelect>
+        </div>
+        {providersLoaded && !activeTargets.length && (
+          <InlineNoModelHint text={channel === 'qianwen' ? '尚未配置已验证「音色设计」的千问模型，请到模型设置添加千问连接并验证' : '尚未配置 MiniMax 供应商'} />
+        )}
+        {channel === 'qianwen' && (
+          <small className="tts-upload-hint">官方仅北京地域支持音色设计；音色绑定目标模型 {config.modelId || '未选择'}，下游合成须使用同一模型与同一连接。</small>
         )}
       </div>
 
@@ -218,8 +281,8 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => updateText(draft)}
         />
-        <div className="audio-text-meta voice-design-char-count" aria-live="polite">
-          {draft.length} 字 · 可由文本节点提供
+        <div className={`audio-text-meta voice-design-char-count${promptTooLong ? ' over-limit' : ''}`} aria-live="polite">
+          {channel === 'qianwen' ? `${draft.length} / 500 字（仅中英文）· 可由文本节点提供` : `${draft.length} 字 · 可由文本节点提供`}
         </div>
       </div>
 
@@ -236,30 +299,51 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
           id={`voice-design-preview-${shape.id}`}
           aria-label="试听文本"
           value={config.previewText}
-          maxLength={VOICE_DESIGN_PREVIEW_LIMIT}
-          placeholder={DEFAULT_VOICE_DESIGN_CONFIG.previewText}
+          maxLength={channel === 'qianwen' ? QIANWEN_DESIGN_PREVIEW_MAX : VOICE_DESIGN_PREVIEW_LIMIT}
+          placeholder={channel === 'qianwen' ? QIANWEN_DEFAULT_DESIGN_PREVIEW : DEFAULT_VOICE_DESIGN_CONFIG.previewText}
           onPointerDown={(e) => e.stopPropagation()}
           onChange={(e) => updateConfig({ previewText: e.target.value })}
         />
-        <div className="audio-text-meta" aria-live="polite">
-          {config.previewText.length} / {VOICE_DESIGN_PREVIEW_LIMIT} 字 · 试听按 2 元/万字计费
+        <div className={`audio-text-meta${previewInvalid ? ' over-limit' : ''}`} aria-live="polite">
+          {channel === 'qianwen'
+            ? `${config.previewText.length} / ${QIANWEN_DESIGN_PREVIEW_MAX} 字 · 须 15–200 字（创建免费，合成时计费）`
+            : `${config.previewText.length} / ${VOICE_DESIGN_PREVIEW_LIMIT} 字 · 试听按 2 元/万字计费`}
         </div>
         <label
           className="opt-label voice-design-field-label"
           htmlFor={`voice-design-id-${shape.id}`}
         >
-          自定义 Voice ID（可选）
+          {channel === 'qianwen' ? '音色前缀 prefix（可选）' : '自定义 Voice ID（可选）'}
         </label>
         <input
           className="gen-input voice-design-id-input"
           id={`voice-design-id-${shape.id}`}
-          aria-label="自定义 Voice ID（可选）"
+          aria-label={channel === 'qianwen' ? '音色前缀（可选）' : '自定义 Voice ID（可选）'}
           spellCheck={false}
           value={config.voiceId}
-          placeholder="留空由服务端生成"
+          placeholder={channel === 'qianwen' ? '1–10 位字母数字，留空自动生成' : '留空由服务端生成'}
           onPointerDown={(e) => e.stopPropagation()}
           onChange={(e) => updateConfig({ voiceId: e.target.value })}
         />
+        {prefixInvalid && (
+          <div className="gen-capability-note error" role="alert">前缀须为 1–10 位字母或数字，不能含中文、空格或下划线</div>
+        )}
+        {channel === 'qianwen' && (
+          <div className="tts-options speech-field-row" style={{ marginTop: 6 }}>
+            <label className="opt-label">预览语种提示</label>
+            <AppSelect
+              className="gen-select small"
+              aria-label="千问预览语种提示"
+              value={config.qianwenLanguageHint ?? ''}
+              onPointerDown={(e) => e.stopPropagation()}
+              onChange={(e) => updateConfig({ qianwenLanguageHint: e.target.value })}
+            >
+              <option value="">自动（按试听文本）</option>
+              <option value="zh">中文（zh）</option>
+              <option value="en">英文（en）</option>
+            </AppSelect>
+          </div>
+        )}
       </div>
 
       <NodePrimaryButton
@@ -294,7 +378,9 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
             </button>
           </div>
           <div className="gen-capability-note">
-            已通过 out-json 输出给下游语音合成节点；连接「音色档案」输入即可直接使用。
+            {channel === 'qianwen'
+              ? `已通过 out-json 输出给下游语音合成节点；请连接千问「音色档案」输入，并将合成模型选为 ${config.modelId}、使用同一千问连接。`
+              : '已通过 out-json 输出给下游语音合成节点；连接「音色档案」输入即可直接使用。'}
           </div>
         </div>
       )}

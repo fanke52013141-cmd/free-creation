@@ -188,13 +188,28 @@ export class FlowAgentDesktopHost {
     return undefined
   }
 
+  private activeSelectiveRefresh(snapshot:AgentTaskSnapshot):boolean {
+    return !!snapshot.coordinatorTaskId&&!!new CoordinationStore(this.db).byTask(snapshot.projectId,snapshot.coordinatorTaskId)?.stageRefresh
+  }
+  private assertSelectiveRefreshEffect(snapshot:AgentTaskSnapshot,command?:NodeExecuteCommand,required=false):void {
+    if(!this.activeSelectiveRefresh(snapshot)){
+      if(required)throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      return
+    }
+    if(!this.coordinator?.assertSelectiveRefreshEffect)
+      throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    this.coordinator.assertSelectiveRefreshEffect(snapshot,command)
+  }
+
   private piSkillDispatchCheck(snapshot: AgentTaskSnapshot, signal: AbortSignal): (() => void) | undefined {
-    if (!snapshot.piSkillTaskPin) return undefined
+    const refreshRequired=this.activeSelectiveRefresh(snapshot)
+    if (!snapshot.piSkillTaskPin && !refreshRequired) return undefined
     return () => {
       if (signal.aborted) throw new AgentRuntimeError('AGENT_CANCELLED', 'professional-pi-skill')
       // SDK request assembly can await. Recheck the exact live grant, installed
       // metadata and owner after that gap, not just during runtime admission.
       this.assertPiSkillSnapshot(snapshot, false)
+      this.assertSelectiveRefreshEffect(snapshot,undefined,refreshRequired)
     }
   }
 
@@ -1515,6 +1530,19 @@ export class FlowAgentDesktopHost {
       : FlowAgentCollaborationSchema.parse(raw)
     const origin = envelope.success ? envelope.data.origin : null
     this.saved(input)
+    const controlling=this.controllingRun(input),refresh=controlling?.stageRefresh,wait=refresh?.humanWait
+    if(refresh){
+      // Fail opaque before looking at a gate ID, editable action, or proposed version.
+      // Only the desktop user addressing this exact active wait receives an actionable reason.
+      if(origin||refresh.state!=='awaiting_human'||controlling?.state!=='waiting'||!wait?.gateId||
+        wait.nodeId!==input.nodeId||wait.taskId!==input.taskId||wait.waitRevision!==input.waitRevision||
+        input.action!=='submit'||input.text.trim())
+        throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_CHANGED','selective-refresh')
+      if(input.gateId!==wait.gateId)throw new AgentRuntimeError('RESUME_CONFLICT','selective-refresh')
+      if(input.decision!=='approve')throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED','selective-refresh')
+      if(input.selectedOutputs?.length&&canonicalFlowJson(input.selectedOutputs)!==canonicalFlowJson(wait.proposalRefs))
+        throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED','selective-refresh')
+    }
     const pending=this.latest(input)
     if(pending?.snapshot.revisionOf&&!['completed','cancelled'].includes(pending.state))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     // A saved note is inert and can coexist with an active task. It never changes
@@ -1916,9 +1944,19 @@ export class FlowAgentDesktopHost {
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.run(raw)
     if (input.dispatchResume) throw new AgentRuntimeError('FLOW_DISPATCH_REQUIRES_RECHECK', 'dispatch-control')
-    if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
+    if (input.action === 'reconcile' || input.action === 'restore') {
+      if(this.controllingRun(input)?.stageRefresh)
+        throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+      return this.recover(input)
+    }
     const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
     const prior = this.latest(input)
+    if(this.controllingRun(input)?.stageRefresh){
+      if(assigned)this.assertSelectiveRefreshEffect(assigned)
+      else if(prior?.state==='completed'&&input.action==='start'&&prior.snapshot.taskId===input.requestId)
+        this.assertSelectiveRefreshEffect(prior.snapshot)
+      else throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
+    }
     if(prior?.snapshot.revisionOf && !['completed','cancelled'].includes(prior.state)) throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     if (
       owner &&
@@ -2047,6 +2085,8 @@ export class FlowAgentDesktopHost {
         ? gateDecision.action === 'approve' || gateDecision.action === 'edit'
         : human !== undefined ? human.accepted !== false : input.humanConfirmed !== undefined
       const decided = input.action === 'continue' && explicitDecision && explicitDecision.action !== 'respond'
+      const refreshRequired=this.activeSelectiveRefresh(snapshot)
+      this.assertSelectiveRefreshEffect(snapshot,undefined,refreshRequired)
       const model: AgentModelPort = decided
         ? {
             decide: async () => {
@@ -2084,7 +2124,15 @@ export class FlowAgentDesktopHost {
         } : {}),
         tools: {
           ...nativeToolPort,
-          search: createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')
+          execute: (command,signal) => {
+            this.assertSelectiveRefreshEffect(snapshot,command,refreshRequired)
+            return nativeToolPort.execute(command,signal)
+          },
+          search: (query,signal) => {
+            if(refreshRequired||this.activeSelectiveRefresh(snapshot))
+              throw new AgentRuntimeError('AGENT_TOOL_DENIED','selective-refresh')
+            return createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')(query,signal)
+          }
         },
         telemetry,
         diagnostics: { traceId: input.traceId, spanId: input.spanId },
@@ -2093,6 +2141,7 @@ export class FlowAgentDesktopHost {
           if (projectSemanticRevision(file) !== fixed.semanticRevision)
             throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'revision')
           this.assertPiSkillSnapshot(fixed, false)
+          this.assertSelectiveRefreshEffect(fixed,undefined,refreshRequired)
         }
       })
       this.active.set(key, runtime)

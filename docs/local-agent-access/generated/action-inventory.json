@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 255,
+    "ipcChannels": 264,
     "canvasActions": 50,
-    "externalOperations": 233
+    "externalOperations": 242
   },
   "totals": {
-    "actions": 305,
+    "actions": 314,
     "byPhase": {
-      "external": 245,
-      "excluded": 60
+      "external": 253,
+      "excluded": 61
     }
   },
   "actions": {
@@ -96,9 +96,10 @@
     "ipc.flowAgents.graph": {
       "label": "外部建图幽灵预览（FlowGraph + 全 34 节点 graph.patch.propose）",
       "channel": "flow-agents:graph",
-      "gui": "项目级外部建图预览面板（确认落画布/取消）",
+      "gui": "描述任务建流程；项目级外部建图预览面板（确认落画布/取消）",
       "phase": "external",
       "external": [
+        "flowPlan.suggest",
         "flowGraph.preview",
         "flowGraph.list",
         "flowGraph.discard",
@@ -2566,7 +2567,7 @@
         "run.wait",
         "output.get"
       ],
-      "note": "F5/F4 路由：GUI 该动作就是「声音复刻」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。**付费/供应商执行从未实测**（无预算授权，且用户要求语音克隆/音色设计/视频生成由本人自测）：当前只验证了参数接线与\"缺依赖时在调用前如实拒绝、零计费请求\"，不得宣称供应商已验收"
+      "note": "F5/F4 路由：GUI 该动作就是「声音复刻/音色克隆」节点（tts）执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。2026-12-31 起 tts 节点 config.backend 支持 minimax 与 qianwen：外部经 model.connection.save（protocol=qianwen）→ model.definition.save（voice.clone 能力）→ model.validate（confirmNetwork+confirmCost 双确认）→ 将参考音频入项目媒体库后 node.execute（config 指定 backend=qianwen、providerId、modelId、合法音色前缀 voiceId）同源调用；千问参考音频预检 WAV/MP3/M4A、≤10MB、5–60s、采样率 ≥16kHz，out-json 返回 provider=qianwen、provider_id、target_model、voice_id。千问远端真实复刻因本机无 API Key 尚未实测，不得宣称远端已验收。"
     },
     "ipc.gateway.speechGenerate": {
       "label": "语音合成",
@@ -2580,7 +2581,7 @@
         "run.wait",
         "output.get"
       ],
-      "note": "F5/F4 路由：GUI 该动作就是「语音合成」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。**付费/供应商执行从未实测**（无预算授权，且用户要求语音克隆/音色设计/视频生成由本人自测）：当前只验证了参数接线与\"缺依赖时在调用前如实拒绝、零计费请求\"，不得宣称供应商已验收"
+      "note": "F5/F4 路由：GUI 该动作就是「语音合成」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。2026-12-31 起 speech 节点支持 backend=qianwen（独立连接协议 qianwen，北京 cn-beijing.maas.qianwenaiapi.com / 新加坡 ap-southeast-1.maas.qianwenaiapi.com）：外部可通过 model.connection.save（protocol=qianwen）→ model.definition.save（声明 speech.synthesize 能力）→ model.validate（须 confirmNetwork+confirmCost 双确认，与 GUI 同一 HttpValidationAdapter）→ node.execute（config 指定 backend=qianwen、providerId、modelId 或经已验证绑定的 featureKey）同源调用；上游音色档案经 in-voice 接入时会预检跨供应商/跨连接/target_model 不一致并零请求拒绝。千问远端真实付费合成因本机无 API Key 尚未实测，不得宣称远端已验收。"
     },
     "ipc.gateway.voiceDesign": {
       "label": "音色设计",
@@ -2594,7 +2595,7 @@
         "run.wait",
         "output.get"
       ],
-      "note": "F5/F4 路由：GUI 该动作就是「音色设计」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。**付费/供应商执行从未实测**（无预算授权，且用户要求语音克隆/音色设计/视频生成由本人自测）：当前只验证了参数接线与\"缺依赖时在调用前如实拒绝、零计费请求\"，不得宣称供应商已验收"
+      "note": "F5/F4 路由：GUI 该动作就是「音色设计」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。2026-12-31 起 voice-design 节点支持 MiniMax 与千问（config.backend=qianwen）：外部经 model.connection.save（protocol=qianwen）→ model.definition.save（voice.design 能力）→ model.validate（confirmNetwork+confirmCost 双确认）→ node.execute（config 指定 backend=qianwen、providerId、modelId、previewText 15–200 字、可选 voiceId 前缀）同源调用，预览文本长度/描述 500 字/前缀合法性在 node.config.set 与共享执行器双重前置校验，违规零上游请求失败；out-json 输出 voice_id/target_model/provider_id。千问远端真实设计调用因本机无 API Key 尚未实测，不得宣称远端已验收。"
     },
     "ipc.gateway.event": {
       "label": "网关流事件",
@@ -2929,6 +2930,93 @@
         "flowStage.revisionHistory.clone"
       ],
       "note": "外部须本人核对历史稿；不改变正式稿，不执行，不继承新分支访问许可"
+    },
+    "ipc.flowStage.refreshApply": {
+      "label": "选择性刷新 · 申请本人刷新",
+      "channel": "flow-stage:refreshApply",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.apply"
+      ],
+      "note": "真实桌面逐页审核完整范围及费用，不复用采用许可"
+    },
+    "ipc.flowStage.refreshInspect": {
+      "label": "选择性刷新 · 查询原刷新回执",
+      "channel": "flow-stage:refreshInspect",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.inspect"
+      ],
+      "note": "仅原受信主体与当前活动项目可读，禁止自动再发"
+    },
+    "ipc.flowStage.refreshPreview": {
+      "label": "选择性刷新 · 核对待刷新范围和费用",
+      "channel": "flow-stage:refreshPreview",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.preview"
+      ],
+      "note": "只读范围与确定费用上限；未知费用拒绝"
+    },
+    "ipc.flowStage.refreshRecover": {
+      "label": "选择性刷新 · 核对已发刷新",
+      "channel": "flow-stage:refreshRecover",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.recover"
+      ],
+      "note": "只核实原已发命令及确定提交，不补发或执行未发波次"
+    },
+    "ipc.flowStage.refreshDiscover": {
+      "label": "选择性刷新 · 读取实际待刷新环节和版本",
+      "channel": "flow-stage:refreshDiscover",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.discover"
+      ],
+      "note": "仅原受信主体回执、严格已保存运行与固定版本元数据，不读取私稿正文和不创建授权"
+    },
+    "ipc.flowStage.refreshResume": {
+      "label": "选择性刷新 · 继续本次人工提交",
+      "channel": "flow-stage:refreshResume",
+      "gui": "环节工作台 / 选择性刷新",
+      "phase": "external",
+      "external": [
+        "flowStage.refresh.resume"
+      ],
+      "note": "真实新人工任务已经提交且原精确范围许可仍有效；禁止客户端伪造提交及跨重开发送"
+    },
+    "ipc.flowAgents.methodExport": {
+      "label": "流程方法包 · 固定版本导出",
+      "channel": "flow-method:export",
+      "gui": "流程总览 / 流程方法包",
+      "phase": "external",
+      "external": [
+        "flowMethod.export"
+      ],
+      "note": "当前已保存且显式启用项目，固定 definition/version/hash；只导出可迁移结构与绑定槽，不包含私稿、密钥、模型连接或历史数据。"
+    },
+    "ipc.flowAgents.methodInspect": {
+      "label": "流程方法包 · 本机解析绑定界面",
+      "channel": "flow-method:inspect",
+      "gui": "流程总览 / 导入方法包",
+      "phase": "excluded",
+      "reason": "本机所选文件内容的纯格式/绑定槽呈现和下拉候选列表；外部通过同一严格 flowMethod.importPreview 进行包/目标绑定业务校验，不需要模拟文件选择，也不写预览或请求模型。"
+    },
+    "ipc.flowAgents.methodImportPreview": {
+      "label": "流程方法包 · 重新绑定生成建图预览",
+      "channel": "flow-method:import-preview",
+      "gui": "流程总览 / 导入方法包",
+      "phase": "external",
+      "external": [
+        "flowMethod.importPreview"
+      ],
+      "note": "当前已保存且显式启用目标项目；逐槽验证，不自动确认、落画布、运行或继承授权。"
     }
   }
 }

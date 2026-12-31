@@ -35,6 +35,9 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
       diagnosticPhase: 'input'
     }
   const requestId = ctx.agentRequestId ?? ctx.runId ?? crypto.randomUUID()
+  if(ctx.expectedMethodStart && (config.data.role!=='coordinator' ||
+     config.data.executionMode!=='graph' || ctx.expectedMethodStart.coordinatorNodeId!==ctx.node.id))
+    return {status:'failed', reason:'保存的方法与当前主控不一致，请重新打开流程。',diagnosticPhase:'input'}
   if (config.data.role === 'builder') {
     if (!ctx.gateway.buildFlowAgent) return { status: 'failed', reason: '当前宿主未启用建图' }
     const reply = await ctx.gateway.buildFlowAgent({
@@ -80,7 +83,11 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
       : task?.state === 'waiting' && ctx.runId !== task.taskId
         ? ('continue' as const)
         : ('start' as const)
+  if(ctx.expectedMethodStart && (action!=='start' || material || expectedResume ||
+      (task && !['failed','cancelled','completed'].includes(task.state))))
+    return {status:'failed',reason:'当前任务仍在进行，不能把新素材当成继续原任务。',diagnosticPhase:'input'}
   const input = {
+    ...(ctx.expectedMethodStart ? {methodVersion:ctx.expectedMethodStart} : {}),
     projectId: ctx.projectId,
     nodeId: ctx.node.id,
     requestId,

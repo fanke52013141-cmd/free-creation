@@ -24,6 +24,7 @@ import { isSpeechLanguageBoostSupported } from '../../shared/speech'
 import { saveBufferAsset } from '../store/media.repo'
 import { probeMedia } from '../media/media-probe'
 import { getProvider } from './providers.repo'
+import { designQianwenVoiceAfterAdmission } from './qianwen-voice'
 import { exactJsonInteger, opaqueId, parseProtocolJson } from './protocol-ids'
 import { GatewayError } from './factory'
 import {
@@ -256,6 +257,23 @@ export async function cloneMiniMaxVoice(request: CloneVoiceRequest): Promise<str
  */
 export async function designMiniMaxVoice(input: VoiceDesignInput, signal?: AbortSignal): Promise<VoiceDesignResult> {
   return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => designMiniMaxVoiceAfterAdmission(input))
+}
+
+/**
+ * 音色设计统一入口：按连接目录中的供应商 specId 分流（MiniMax / 千问），
+ * 供 IPC 网关与共享执行器调用；保留 designMiniMaxVoice 导出兼容既有测试与引用。
+ */
+export async function designVoice(input: VoiceDesignInput, signal?: AbortSignal): Promise<VoiceDesignResult> {
+  const provider = await getProvider(input.providerId)
+  if (provider?.specId === 'qianwen') {
+    if (!provider.apiKey) {
+      throw new GatewayError('PROVIDER_NO_KEY', '千问 API Key 未保存，请在模型设置中重新填写并保存')
+    }
+    return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () =>
+      designQianwenVoiceAfterAdmission(provider, input, signal)
+    )
+  }
+  return designMiniMaxVoice(input, signal)
 }
 
 async function designMiniMaxVoiceAfterAdmission(input: VoiceDesignInput): Promise<VoiceDesignResult> {

@@ -770,10 +770,14 @@ export function openProject(id: string): ProjectFile | null {
  * Ordinary openProject retains its independent user-facing recovery behavior.
  */
 export function readStageRevisionProject(id: string): ProjectFile | null {
+  return readStrictStagePrimary(id, false)
+}
+
+function readStrictStagePrimary(id: string, ownWriteLock: boolean): ProjectFile | null {
   try {
     const path = projectJsonPath(id)
     const writing = (): boolean =>
-      existsSync(path + '.write-lock') || existsSync(path + '.batch-rollback')
+      (!ownWriteLock && existsSync(path + '.write-lock')) || existsSync(path + '.batch-rollback')
     if (writing()) return null
     const meta = getProject(id)
     if (!meta) return null
@@ -798,6 +802,30 @@ export function readStageRevisionProject(id: string): ProjectFile | null {
   } catch {
     // Missing, unreadable, corrupt and in-progress primaries are not proof.
     return null
+  }
+}
+
+/** Saved-method admission: take the same file lock as an ordinary save, then a
+ * SQLite writer reservation. Never hold either across model work or async UI.
+ * Unlike ordinary reads, an unresolved journal, backup, non-regular primary or
+ * mismatching DB graph version cannot attest to the chosen method version. */
+export function withPinnedMethodProject<T>(
+  id: string,
+  expectedGraphVersion: number,
+  action: (file: ProjectFile) => T
+): T | null {
+  if (!getProject(id)) return null
+  // An admission is not a recovery action: the journal may have appeared after
+  // the initial strict read. Preserve it and let the locked primary check refuse.
+  const release = acquireProjectWriteLock(id, false, false)
+  try {
+    return getDb().transaction(() => {
+      const current = readStrictStagePrimary(id, true)
+      if (!current || current.meta.graphVersion !== expectedGraphVersion) return null
+      return action(current)
+    }).immediate()
+  } finally {
+    release()
   }
 }
 

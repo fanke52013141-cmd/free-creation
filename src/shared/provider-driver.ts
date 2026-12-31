@@ -40,6 +40,8 @@ export function guessModelModality(id: string, specId: ProviderSpecId): ModelMod
   if (specId === 'qianwen-web') return qianwenVideoProfile(id) ? 'video' : 'text'
   // 火山语音合成使用 /api/v3/tts/create，模型 ID 形如 seed-audio-1.0，
   // 不能仅靠一般的模型名正则推断模态。
+  // 千问语音模板只承载 TTS 合成、复刻与音色设计的音频型号，整家按 audio 建模。
+  if (specId === 'qianwen') return 'audio'
   if (specId === 'volc-speech') return 'audio'
   // 方舟的接入点 ID 形如 ep-2025xxxx-xxxx，没有任何可辨认的词汇，只能整家按视频建模；
   // 要文本模型请建「豆包（方舟）」模板。

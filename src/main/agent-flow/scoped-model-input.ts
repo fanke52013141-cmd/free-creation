@@ -202,6 +202,7 @@ export class ScopedAgentRequestError extends AgentRuntimeError {
 }
 
 interface BudgetState {
+  beforeDispatch?:()=>void
   limitBytes: number
   actualBytes?: number
   denied?: AgentRuntimeError
@@ -212,7 +213,8 @@ export interface ScopedAgentFetchTransport {
   readonly workspaceWire?: Pick<ReturnType<typeof workspaceWireBoundary>, 'send' | 'measure'>
   withBudget<T>(
     limitBytes: number,
-    action: () => Promise<T>
+    action: () => Promise<T>,
+    beforeDispatch?:()=>void
   ): Promise<{ result: T; requestBytes: number }>
 }
 
@@ -261,6 +263,7 @@ export function createScopedAgentFetchTransport(
       throw current.denied
     }
     try {
+      current.beforeDispatch?.()
       return await finalFetch(input, init)
     } catch (error) {
       if (error instanceof AgentRuntimeError) current.denied = error
@@ -272,7 +275,8 @@ export function createScopedAgentFetchTransport(
     workspaceWire: { send: workspaceWire.send, measure: workspaceWire.measure },
     async withBudget<T>(
       limitBytes: number,
-      action: () => Promise<T>
+      action: () => Promise<T>,
+      beforeDispatch?:()=>void
     ): Promise<{ result: T; requestBytes: number }> {
       if (
         !Number.isSafeInteger(limitBytes) ||
@@ -280,7 +284,7 @@ export function createScopedAgentFetchTransport(
         limitBytes > MAX_SCOPED_AGENT_REQUEST_BYTES
       )
         throw new ScopedAgentRequestError('AGENT_MODEL_REQUEST_BUDGET_INVALID', limitBytes)
-      const state: BudgetState = { limitBytes }
+      const state: BudgetState = { limitBytes, beforeDispatch }
       return budget.run(state, async () => {
         try {
           const result = await action()

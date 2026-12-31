@@ -1,16 +1,21 @@
-// MiniMax 云端语音复刻节点执行器。
+// 语音复刻节点执行器（MiniMax / 千问，按供应商协议分流，GUI 与 Agent node.execute 共用）。
 import { inputMedia } from '../inputs'
 import type { GatewayModelInfo, ProviderSummary } from '../../types'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { readNodeConfig } from '../node-config'
 import { MINIMAX_VOICE_CLONE_MODELS, parseTtsConfig } from '@shared/tts'
+import { qianwenSupportsClone } from '@shared/qianwen-tts'
 
 export function cloneVoiceOption(providers: NodeExecutionContext['providers'], config: ReturnType<typeof parseTtsConfig>):
   { provider: ProviderSummary; model: GatewayModelInfo } | undefined {
+  const qianwen = config.backend === 'qianwen'
+  const specId = qianwen ? 'qianwen' : 'minimax'
   const candidates = providers
-    .filter((provider) => provider.specId === 'minimax')
+    .filter((provider) => provider.specId === specId)
     .flatMap((provider) => provider.models.map((model) => ({ provider, model })))
-    .filter(({ model }) => model.modality === 'audio' && MINIMAX_VOICE_CLONE_MODELS.includes(model.id))
+    .filter(({ model }) => qianwen
+      ? model.modality === 'audio' && qianwenSupportsClone(model.id) && (!model.operations || model.operations.includes('voice.clone'))
+      : model.modality === 'audio' && MINIMAX_VOICE_CLONE_MODELS.includes(model.id))
   return candidates.find(({ provider, model }) =>
       provider.id === config.providerId &&
       model.id === config.modelId
@@ -36,16 +41,18 @@ export const ttsExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecut
 
   const effectiveConfig = { ...config }
   const option = cloneVoiceOption(ctx.providers, config)
+  const providerLabel = config.backend === 'qianwen' || option?.provider.specId === 'qianwen' ? '千问' : 'MiniMax'
   if (!option) {
-    const reason = '当前 MiniMax 语音模型不可用，请在节点中重新选择已配置的模型'
+    const reason = `当前 ${providerLabel} 语音模型不可用（未通过 voice.clone 验证或不在复刻支持列表），请在节点中重新选择已验证的模型`
     trace('capability', 'error', reason)
     return { status: 'skipped', reason, diagnosticPhase: 'capability' }
   }
   if (option.provider.hasApiKey === false) {
-    const reason = 'MiniMax API Key 未保存或无法解密，请到模型管理中重新填写'
+    const reason = `${providerLabel} API Key 未保存或无法解密，请到模型管理中重新填写`
     trace('capability', 'error', reason)
     return { status: 'skipped', reason, diagnosticPhase: 'capability' }
   }
+  effectiveConfig.backend = option.provider.specId === 'qianwen' ? 'qianwen' : 'minimax'
   effectiveConfig.providerId = option.provider.id
   effectiveConfig.modelId = option.model.id
   ctx.setDiagnosticTarget?.({
@@ -56,7 +63,7 @@ export const ttsExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecut
     modelId: option.model.id,
     modelName: option.model.name || option.model.id
   })
-  trace('capability', 'info', `使用 MiniMax 模型：${option.provider.name} / ${option.model.id}`)
+  trace('capability', 'info', `使用 ${providerLabel} 模型：${option.provider.name} / ${option.model.id}`)
 
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
 
@@ -84,17 +91,29 @@ export const ttsExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecut
     }
 
     const { voiceId } = result.data
-    if (!voiceId) return { status: 'failed', reason: 'MiniMax 未返回音色 ID', diagnosticPhase: 'request' }
+    if (!voiceId) return { status: 'failed', reason: `${providerLabel} 未返回音色 ID`, diagnosticPhase: 'request' }
     trace('result', 'info', `语音克隆请求成功（${requestDurationMs} ms）；音色 ID 已登记`)
+    const providerId = option.provider.id
+    const targetModel = result.data.targetModel ?? option.model.id
     // 复刻出的音色本身是可复用结果：以结构化音色档案暴露给下游配音节点。
     ctx.updateMeta?.({
       nodeExtra: JSON.stringify({
-            'out-json': {
-              voice_id: voiceId,
-              provider: 'minimax',
-              source: 'voice_clone',
-              label: effectiveConfig.voiceId.trim() || voiceId,
-            }
+            'out-json': effectiveConfig.backend === 'qianwen'
+              ? {
+                  voice_id: voiceId,
+                  provider: 'qianwen',
+                  provider_id: providerId,
+                  target_model: targetModel,
+                  ...(result.data.voiceStatus ? { status: result.data.voiceStatus } : {}),
+                  source: 'voice_clone',
+                  label: effectiveConfig.voiceId.trim() || voiceId,
+                }
+              : {
+                  voice_id: voiceId,
+                  provider: 'minimax',
+                  source: 'voice_clone',
+                  label: effectiveConfig.voiceId.trim() || voiceId,
+                }
           })
     })
     return { status: 'done' }

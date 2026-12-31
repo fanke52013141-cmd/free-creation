@@ -164,6 +164,12 @@ const api = {
   flowStageFeature:(input:StageInput<'feature'>):Promise<IpcEnvelope<StageResult<'feature'>> >=>ipcRenderer.invoke(IPC.flowStage.feature,input),
   flowStageListRevisionHistory:(input:StageInput<'listRevisionHistory'>):Promise<IpcEnvelope<StageResult<'listRevisionHistory'>> >=>ipcRenderer.invoke(IPC.flowStage.listRevisionHistory,input),
   flowStageCloneRevisionHistory:(input:StageInput<'cloneRevisionHistory'>):Promise<IpcEnvelope<StageResult<'cloneRevisionHistory'>> >=>ipcRenderer.invoke(IPC.flowStage.cloneRevisionHistory,input),
+  flowStageRefreshPreview:(input:StageInput<'refreshPreview'>):Promise<IpcEnvelope<StageResult<'refreshPreview'>> >=>ipcRenderer.invoke(IPC.flowStage.refreshPreview,input),
+  flowStageRefreshApply:(input:StageInput<'refreshApply'>):Promise<IpcEnvelope<StageResult<'refreshApply'>> >=>ipcRenderer.invoke(IPC.flowStage.refreshApply,input),
+  flowStageRefreshInspect:(input:StageInput<'refreshInspect'>):Promise<IpcEnvelope<StageResult<'refreshInspect'>> >=>ipcRenderer.invoke(IPC.flowStage.refreshInspect,input),
+  flowStageRefreshRecover:(input:StageInput<'refreshRecover'>):Promise<IpcEnvelope<StageResult<'refreshRecover'>> >=>ipcRenderer.invoke(IPC.flowStage.refreshRecover,input),
+  flowStageRefreshDiscover:(input:StageInput<'refreshDiscover'>):Promise<IpcEnvelope<StageResult<'refreshDiscover'>> >=>ipcRenderer.invoke(IPC.flowStage.refreshDiscover,input),
+  flowStageRefreshResume:(input:StageInput<'refreshResume'>):Promise<IpcEnvelope<StageResult<'refreshResume'>> >=>ipcRenderer.invoke(IPC.flowStage.refreshResume,input),
   flowStagePreviewAdoption:(input:StageInput<'previewAdoption'>):Promise<IpcEnvelope<StageResult<'previewAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.previewAdoption,input),
   flowStageApplyAdoption:(input:StageInput<'applyAdoption'>):Promise<IpcEnvelope<StageResult<'applyAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.applyAdoption,input),
   flowStageInspectAdoption:(input:StageInput<'inspectAdoption'>):Promise<IpcEnvelope<StageResult<'inspectAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.inspectAdoption,input),
@@ -231,6 +237,15 @@ const api = {
     input: import('../shared/agent-flow/builder').BuildRequest
   ): Promise<IpcEnvelope<import('../shared/agent-flow/builder').BuildPreview | null>> =>
     ipcRenderer.invoke(IPC.flowAgents.build, input),
+  suggestFlowPlan:(plan:import('../shared/agent-flow/flow-plan').FlowPlanRequest):
+    Promise<IpcEnvelope<import('../shared/agent-flow/flow-plan').FlowPlanReply>> =>
+    ipcRenderer.invoke(IPC.flowAgents.graph,{action:'suggest-plan',projectId:plan.projectId,plan}),
+  exportFlowMethod: (input:import('../shared/agent-flow/method-contracts').MethodExportInput):Promise<IpcEnvelope<import('../shared/agent-flow/method-contracts').MethodPackage>> =>
+    ipcRenderer.invoke(IPC.flowAgents.methodExport,input),
+  inspectFlowMethod: (input:import('../shared/agent-flow/method-contracts').MethodInspectInput):Promise<IpcEnvelope<import('../shared/agent-flow/method-contracts').MethodInspectReply>> =>
+    ipcRenderer.invoke(IPC.flowAgents.methodInspect,input),
+  importFlowMethodPreview: (input:import('../shared/agent-flow/method-contracts').MethodImportInput):Promise<IpcEnvelope<{projectId:string;buildId:string}>> =>
+    ipcRenderer.invoke(IPC.flowAgents.methodImportPreview,input),
   graphFlowAgent: (
     input: {
       action:
@@ -239,6 +254,8 @@ const api = {
         | 'authorize'
         | 'confirm'
         | 'discard'
+        | 'plan-claim'
+        | 'plan-release'
         | 'restore-preview'
         | 'restore-verify'
         | 'export-preview'
@@ -247,6 +264,7 @@ const api = {
         | 'mark-patch-committed'
       projectId: string
       buildId?: string
+      lease?: string
       expectedRevision?: string
     }
   ): Promise<
@@ -257,7 +275,7 @@ const api = {
     >
   > => ipcRenderer.invoke(IPC.flowAgents.graph, input),
   runFlowAgent: (
-    input: import('../shared/agent-flow/desktop-tasks').FlowAgentRun
+    input: import('../shared/agent-flow/method-contracts').FlowMethodGuiRun
   ): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentReply>> =>
     ipcRenderer.invoke(IPC.flowAgents.run, input),
   previewFlowAdoption:(input:import('../shared/agent-flow/coordination').AdoptionQuery):Promise<IpcEnvelope<import('../shared/agent-flow/coordination').AdoptionPreview>> =>ipcRenderer.invoke(IPC.flowAgents.adoptionPreview,input),

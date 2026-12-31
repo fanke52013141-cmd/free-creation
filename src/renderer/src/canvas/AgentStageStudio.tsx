@@ -5,6 +5,10 @@ import { StageWorkspacePanel, type WorkspaceNavigation } from './StageWorkspaceP
 import { readStageMemory } from './stage-view-memory'
 import { stageWorkspaceApi } from './stage-workspace-client'
 import { useFlowRunReadout } from './use-flow-run-readout'
+import { StageSelectiveRefresh } from './StageSelectiveRefresh'
+import { StageRefreshHistorical } from './StageRefreshHistorical'
+import { selectiveRefreshApi, readRefreshLocator, type RefreshScope, type RefreshHumanWait } from './stage-selective-refresh-client'
+import { useStageRefreshDiscovery } from './use-stage-refresh-discovery'
 import { AgentStageHistory } from './AgentStageHistory'
 import { useResourceQueue } from '../engine/resource-queue'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
@@ -566,6 +570,34 @@ export function AgentStageStudio({
     return ()=>{current=false}
   },[wsApi,wsKey,stageTarget,projectId])
   const inWorkspace=workspaceWanted && Boolean(stageTarget&&wsApi&&workspaceEnabled===wsKey)
+  // A completed child can be stale after D4. Only the host's exact D5 discovery
+  // authorizes displaying/selecting a stale binding; old reworkHistory is not a D5 scope.
+  const refreshPorts = selectiveRefreshApi()
+  const observedRun = runRead.overview
+  const refreshEnabled = Boolean(workspaceEnabled)
+  const observedRunId = observedRun?.taskId
+  const observedProjectId = observedRun?.projectId
+  const observedCoordinatorId = observedRun?.nodeId
+  const refreshScope = useMemo<RefreshScope | null>(() =>
+    refreshPorts && refreshEnabled && coordinatorId && observedRunId &&
+      observedProjectId === projectId && observedCoordinatorId === coordinatorId
+      ? { projectId, coordinatorId, runId: observedRunId } : null,
+    [refreshPorts,refreshEnabled,coordinatorId,observedRunId,observedProjectId,observedCoordinatorId,projectId])
+  const refreshDiscovery = useStageRefreshDiscovery(refreshScope,refreshPorts,observedRun?.revision)
+  const refreshStale = refreshDiscovery.value?.selectiveRefreshNodeIds ?? []
+  const historicalIds = refreshDiscovery.value?.staleStageBindings.map((b)=>b.nodeId) ?? []
+  const hasRefreshLocator = (() => {
+    if(!refreshScope)return false
+    try{return readRefreshLocator(refreshScope)!==null}catch{return false}
+  })()
+  const showRefresh = Boolean(refreshScope && (refreshStale.length||refreshDiscovery.value?.receipt||
+    observedRun?.code==='FLOW_STAGE_REFRESH_REQUIRED'||hasRefreshLocator))
+  const staleStage = historicalIds.includes(shapeId)
+  const refreshReadUnknown = Boolean(refreshScope&&!refreshDiscovery.ready&&
+    (observedRun?.code==='FLOW_STAGE_REFRESH_REQUIRED'||staleStage||observedRun?.staleNodeIds?.includes(shapeId)))
+  const staleOrUnverified = staleStage||refreshReadUnknown
+  const staleBinding = refreshDiscovery.ready
+    ?refreshDiscovery.value?.staleStageBindings.find(b=>b.nodeId===shapeId):undefined
   const leaveWorkspace=async(next:()=>void):Promise<void>=>{
     if(workspaceNav.current && !await workspaceNav.current.flush())return
     next()
@@ -886,7 +918,7 @@ export function AgentStageStudio({
 
   // ── 通用单步运行（AI 执行 / 审核） ──
   const runThisStage = async (): Promise<void> => {
-    if (busy || (mode === 'review' && !reviewHasMaterial) || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)) ||
+    if (staleOrUnverified || busy || (mode === 'review' && !reviewHasMaterial) || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)) ||
         (mode === 'ai' && shape.props.nodeType === 'agent' && configFrozen)) return
     const owner = previewOwner.current
     const newRun = !decisionPending
@@ -919,7 +951,7 @@ export function AgentStageStudio({
 
   // ── 上游撤销 / 从此步重做（先弹影响清单 → 当前态清空受影响下游 → 旧产物软归档历史） ──
   const handleUpstreamRework = async (): Promise<void> => {
-    if (busy || stageStatus.phase === 'external-unknown') return
+    if (refreshStale.length || refreshReadUnknown || busy || stageStatus.phase === 'external-unknown') return
     const owner = previewOwner.current
     const graph = deriveGraph(editor)
     const downstreamIds = collectDownstreamNodeIds(
@@ -1064,6 +1096,34 @@ export function AgentStageStudio({
     useNodePanelStore.getState().open('stage-studio', id, 'collaboration')
   }
 
+  const refreshNames: Record<string,string> = Object.fromEntries(stageList.map(item=>[item.id,item.props.title||item.id]))
+  for(const item of observedRun?.graph?.nodes??[])refreshNames[item.nodeId]=item.title||refreshNames[item.nodeId]||item.nodeId
+  const waitingRefresh = refreshDiscovery.ready&&refreshDiscovery.value?.receipt?.state==='waiting'
+    ?refreshDiscovery.value.receipt.humanWait:undefined
+  const submittedRefreshHuman = refreshScope&&waitingRefresh?.nodeId===shapeId&&pending?.binding&&
+    pending.binding.runId===refreshScope.runId&&waitingRefresh.taskId===pending.binding.taskId&&
+    waitingRefresh.waitRevision===pending.binding.waitRevision
+    ?{nodeId:shapeId,taskId:pending.binding.taskId,waitRevision:pending.binding.waitRevision}:undefined
+  const beforeRefreshHumanResume = async(wait:RefreshHumanWait):Promise<boolean>=>{
+    const owner=previewOwner.current
+    const matches=():boolean=>{
+      const latest=editor.getShape<NodeCardShape>(shapeId)
+      if(!owner||previewOwner.current!==owner||!refreshScope||wait.nodeId!==shapeId||
+        !latest||latest.props.nodeType!=='human-task')return false
+      const instance=parseHumanInstance(latest)
+      const submission=instance?pendingHumanDelivery(latest.meta,instance.revision):null
+      return submission?.binding?.runId===refreshScope.runId&&submission.binding.taskId===wait.taskId&&
+        submission.binding.waitRevision===wait.waitRevision
+    }
+    if(!matches())return false
+    await ensureCanvasSaved(projectId)
+    return matches()
+  }
+  const historicalOutput = staleStage?<StageRefreshHistorical
+    key={JSON.stringify([projectId,shapeId,staleBinding])} projectId={projectId} binding={staleBinding}
+    names={refreshNames} renderValue={value=><MultimodalValueView value={value} compact/>}/>
+    :refreshReadUnknown?<p role="alert" className="ass-context-notice">更新范围尚未核实，暂不将旧结果展示为正式交付。</p>:undefined
+
   const outputTypeBadge =
     mode === 'human' && humanCfg
       ? humanCfg.outputType.toUpperCase()
@@ -1097,7 +1157,7 @@ export function AgentStageStudio({
 
           <h1 className="ass-stage-title" title={shape.props.title || '环节工作台'}>{shape.props.title || '环节工作台'}</h1>
           <span className={`ass-mode-chip ${meta.tone}`}>{meta.label}</span>
-          <StageStatus status={stageStatus} className="ass-task-status" />
+          <StageStatus status={staleOrUnverified ? {phase:'stale', label: staleStage ? '待更新' : '更新范围待核对'} : stageStatus} className="ass-task-status" />
         </div>
 
         {/* 居中紧凑阶段切换 */}
@@ -1113,7 +1173,7 @@ export function AgentStageStudio({
                 onClick={() => void leaveWorkspace(()=>switchStage(item.id))}
               >
                 <span>{item.props.title || '环节'}</span>
-                {workspaceEnabled===wsKey && coordinatorRun?.staleNodeIds?.includes(item.id) && <small>待更新</small>}
+                {workspaceEnabled===wsKey && (coordinatorRun?.staleNodeIds?.includes(item.id) || historicalIds.includes(item.id)) && <small>待更新</small>}
                 {workspaceEnabled===wsKey && coordinatorRun?.children.some(c=>c.nodeId===item.id&&c.state==='waiting'&&c.waitKind==='human') && <small>待决定</small>}
               </button>
             ))}
@@ -1147,8 +1207,8 @@ export function AgentStageStudio({
           <button
             type="button"
             className="ass-ghost-btn"
-            disabled={inWorkspace || busy || stageStatus.phase === 'external-unknown'}
-            title={stageStatus.phase === 'external-unknown' ? '请先核对外部结果，不要重复运行。' : undefined}
+            disabled={inWorkspace || busy || historicalIds.length > 0 || refreshReadUnknown || stageStatus.phase === 'external-unknown'}
+            title={stageStatus.phase === 'external-unknown' ? '请先核对外部结果，不要重复运行。' : historicalIds.length ? '存在待更新环节，请使用选择性更新；旧重做会归档受影响结果。' : '旧式重做将归档受影响结果，需另行确认。'}
             onClick={() => void handleUpstreamRework()}
           >
             <Icon name="reset" size={12} />
@@ -1156,6 +1216,17 @@ export function AgentStageStudio({
           </button>
         </div>
       </header>
+
+      {showRefresh&&refreshScope&&refreshPorts&&<StageSelectiveRefresh key={JSON.stringify(refreshScope)}
+        scope={refreshScope} api={refreshPorts} names={refreshNames} staleNodeIds={refreshStale}
+        disabled={busy||!refreshDiscovery.ready} resumeAvailable={!!refreshDiscovery.value?.resumeAvailable}
+        onReadRun={()=>{refreshDiscovery.reload();window.dispatchEvent(new Event('canvas-agent-task-updated'));refreshCurrentTask()}}
+        onOpenHumanGate={id=>void leaveWorkspace(()=>switchStage(id))}
+        submittedHumanWait={submittedRefreshHuman} beforeResumeHuman={beforeRefreshHumanResume}/>}
+      {refreshDiscovery.failed&&refreshReadUnknown&&<p className="ass-config-notice" role="alert">
+        {refreshDiscovery.message||'更新范围暂不可核对。'}
+        <button type="button" className="ass-chip-btn" onClick={refreshDiscovery.reload}>重新读取更新范围</button>
+      </p>}
 
       {configFrozen && (mode !== 'human' || !draftOnly) && (
         <p className="ass-config-notice" data-agent-config-frozen role="status">
@@ -1187,9 +1258,9 @@ export function AgentStageStudio({
           return names
         })()}
         onReadFormal={refreshCurrentTask}
-        onContinueOriginal={decisionPending&&!busy?()=>void runThisStage():undefined}
+        onContinueOriginal={!staleOrUnverified&&decisionPending&&!busy?()=>void runThisStage():undefined}
         adoptionBase={(()=>{
-          if(!scopedDiscussion||!collabView)return
+          if(staleOrUnverified||!scopedDiscussion||!collabView)return
           const waiting=collabView.task.state==='waiting' && gate?.purpose==='adoption' && gate.allowed.includes('edit') && !decisionPending
           const refs=waiting?gate.proposalRefs:delivery.state==='confirmed'?delivery.refs:[]
           if(refs.length!==1)return
@@ -1198,11 +1269,12 @@ export function AgentStageStudio({
           return {versionId:refs[0].versionId}
         })()}
         fixed={<ScopedInputProjection view={collabView} scopedDeclared/>}
-        formal={<DeliveryVersions delivery={delivery} preview={ref=>{
+        formalHeading={staleOrUnverified?'历史交付':undefined}
+        formal={historicalOutput||<DeliveryVersions delivery={delivery} preview={ref=>{
           const item=currentPreviews[previewKey(ref)]
           return item?.status==='ready'?<MultimodalValueView value={item.value} compact/>:<p>正式版本正文尚未读取。</p>
         }}/>}
-        formalText={(()=>{if(delivery.state!=='confirmed'||delivery.refs.length!==1)return
+        formalText={(()=>{if(staleOrUnverified||delivery.state!=='confirmed'||delivery.refs.length!==1)return
           const item=currentPreviews[previewKey(delivery.refs[0])]
           if(item?.status!=='ready')return
           return item.value.kind==='text'||item.value.kind==='markdown'?item.value.text:item.value.kind==='json'?JSON.stringify(item.value.data,null,2):undefined})()}
@@ -1262,11 +1334,11 @@ export function AgentStageStudio({
           </StageSection>
 
           {/* 左下：正式交付，不把对话、草稿或采用决定当成交付。 */}
-          <StageSection kind="delivery" title="正式交付" className="ass-io-half ass-io-outputs">
+          <StageSection kind="delivery" title={staleOrUnverified?"历史交付":"正式交付"} className="ass-io-half ass-io-outputs">
             <div className="ass-io-head">
               <span className="ass-io-title">
                 <span className="ass-head-dot is-amber" />
-                正式交付 · {outputTypeBadge}
+                {staleOrUnverified?'历史交付':'正式交付'} · {outputTypeBadge}
               </span>
             </div>
 
@@ -1274,7 +1346,7 @@ export function AgentStageStudio({
               {stageStatus.phase === 'external-unknown' && <p className="ass-context-notice" role="alert">
                 先核对外部结果，不要重复运行。重新读取任务只检查状态，不会重发请求。
               </p>}
-              {mode === 'human' && humanCfg ? (
+              {historicalOutput||(mode === 'human' && humanCfg ? (
                 <div className="agent-delivery-versions" data-agent-delivery-state={
                   humanInst?.status === 'completed' && firstSelfOutput ? 'local-result' : pending ? 'pending' : 'none'
                 }>
@@ -1322,12 +1394,12 @@ export function AgentStageStudio({
                 </div>
               ) : (
                 <div className="ass-empty-slot">待执行产出</div>
-              )}
+              ))}
             </div>
 
             {/* 左下角固定主操作 */}
             <div className="ass-io-footer">
-              {mode === 'collab' && !recheckAtInput && (decisionPending || needsRecheck || !collabView || collabReady) && (
+              {mode === 'collab' && !staleOrUnverified && !recheckAtInput && (decisionPending || needsRecheck || !collabView || collabReady) && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1351,13 +1423,13 @@ export function AgentStageStudio({
                     : collabLoad.state === 'empty' ? '启动本步对话' : '正在读取协作状态…'}
                 </button>
               )}
-              {mode === 'collab' && gate && collabReady && (
+              {mode === 'collab' && !staleOrUnverified && gate && collabReady && (
                 <div className="ass-artifact-actions">
                   {!chooseReply && gate.allowed.includes('respond') && <button type="button" className="ass-chip-btn" disabled={!chatInput.trim()} onClick={() => void runCollabAction('submit', false, 'respond')}>回复（不采用）</button>}
                   {gate.allowed.includes('reject') && <button type="button" className="ass-chip-btn" onClick={() => void runCollabAction('submit', false, 'reject')}>拒绝本轮交付</button>}
                 </div>
               )}
-              {mode === 'ai' && !recheckAtInput && (
+              {mode === 'ai' && !staleOrUnverified && !recheckAtInput && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1369,7 +1441,7 @@ export function AgentStageStudio({
                   {needsRecheck ? '重新读取任务' : busy || configFrozen ? '任务进行中…' : '运行本步'}
                 </button>
               )}
-              {mode === 'review' && (
+              {mode === 'review' && !staleOrUnverified && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1473,7 +1545,7 @@ export function AgentStageStudio({
                 <button type="button" className="ass-primary-cta is-cyan"
                   data-agent-primary="submit-human" disabled={busy || Boolean(pending)}
                   onClick={() => void submitHumanDelivery()}>
-                  {pending ? '已提交 · 返回画布运行后应用' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
+                  {pending ? (submittedRefreshHuman ? '已提交 · 在选择性更新中继续本次任务' : '已提交 · 返回画布运行后应用') : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
                 </button>
               </div>}
             </StageSection>
@@ -1727,7 +1799,7 @@ export function AgentStageStudio({
                       {preview?.status === 'ready' ? <MultimodalValueView value={preview.value} /> : <p>候选尚未读到。</p>}
                     </div>
                   </div>
-                }) : <div className="ass-empty-slot">{delivery.state === 'confirmed' ? '请在正式交付区查看已确认版本。' : 'AI 没有待人工采用的候选。'}</div>}
+                }) : <div className="ass-empty-slot">{staleOrUnverified ? '请核对历史交付与选择性更新。' : delivery.state === 'confirmed' ? '请在正式交付区查看已确认版本。' : 'AI 没有待人工采用的候选。'}</div>}
               </StageSection>
             </div>
           )}

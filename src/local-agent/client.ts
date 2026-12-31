@@ -113,6 +113,7 @@ async function receiptOwner(clientId:string,directory:string):Promise<string> {
   return proof
 }
 import {stageActionFor} from '../shared/agent-flow/workspace-transport'
+import {isRefreshAction} from '../shared/agent-flow/selective-refresh-transport'
 export async function callLocalOperation(
   operationId: AccessOperationId,
   args: { input: unknown; requestId?: string; idempotencyKey?: string },
@@ -150,11 +151,19 @@ export async function callLocalOperation(
     ...args
   }
   let actorProof:string|undefined
-  if(stageActionFor(operationId)||(operationId==='flowAgent.run'&&(args.input as {action?:unknown}|null)?.action==='continue')) {
+  const sessionScoped = Boolean(stageActionFor(operationId)) || operationId==='flowPlan.suggest'
+  if(sessionScoped||(operationId==='flowAgent.run'&&(args.input as {action?:unknown}|null)?.action==='continue')) {
     try {
-      if(stageActionFor(operationId)&&clientId!=='cli'){
-        if(!workspaceMcpSession||!/^[a-f0-9]{64}$/.test(workspaceMcpSession))return failure('ACTOR_SCOPE_REQUIRED')
-        actorProof=workspaceMcpSession
+      if(sessionScoped&&clientId!=='cli'){
+        const action=stageActionFor(operationId)
+        // Only explicit D5 refresh-receipt credentials establish cross-reconnect ownership.
+        // All other workspace and D6 suggestion calls require the current MCP session.
+        if(action&&isRefreshAction(action)&&process.env.CANVAS_AGENT_MCP_RECEIPT_CREDENTIAL!==undefined){
+          actorProof=await receiptOwner(clientId,dataDirectory??defaultDataDirectory())
+        }else{
+          if(!workspaceMcpSession||!/^[a-f0-9]{64}$/.test(workspaceMcpSession))return failure('ACTOR_SCOPE_REQUIRED')
+          actorProof=workspaceMcpSession
+        }
       }else actorProof=await receiptOwner(clientId,dataDirectory??defaultDataDirectory())
     }
     catch{return failure('ACTOR_SCOPE_REQUIRED')}

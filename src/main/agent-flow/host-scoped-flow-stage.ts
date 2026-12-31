@@ -167,13 +167,21 @@ export function compileHostedGraphStage(input: {
 
     const sourceId = graphEdge.from.nodeId
     // A historical retained delivery cannot serve a new scoped input, even on private tool edges.
-    if (run.stageRefreshRequired?.includes(sourceId)) continue
     const sourceRound = roundOf(sourceId)
     const source = run.children.findLast((child) =>
       child.nodeId === sourceId && child.state === 'completed' &&
       (child.round ?? 1) === sourceRound
     )
     if (!source) continue
+    if (run.stageRefreshRequired?.includes(sourceId)) {
+      // The only reader of an unadopted candidate is its own explicitly selected reviewer.
+      // Verify the NEW exact producer task, not the old stage delivery or latest canvas value.
+      const a=run.stageRefresh,cycle=run.reviews?.find(r=>r.nodeId===stage.nodeId)
+      if(!review||!a||!a.approvedNodeIds.includes(sourceId)||a.taskIds[sourceId]!==source.taskId||
+        a.taskIds[stage.nodeId]!==taskId||a.selectedNodeIds.length!==1||a.selectedNodeIds[0]!==stage.nodeId||
+        a.approvedNodeIds.length!==2||!cycle||cycle.responsibleNodeId!==sourceId||cycle.requestId!==taskId||
+        !['pending','passed','rejected'].includes(cycle.state))continue
+    }
     if (review && source.outputs.length !== 1)
       throw new AgentRuntimeError('FLOW_REVIEW_SUBJECT_INVALID', 'effective-input-plan')
     const sourceKey = canonicalFlowJson([sourceId, source.taskId, selector.sourcePortId])

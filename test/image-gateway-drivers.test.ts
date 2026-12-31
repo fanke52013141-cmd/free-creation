@@ -31,6 +31,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { generateImage } from 'ai'
 import { generateImageEditToAsset, generateImageToAsset, setImageNetworkFetch } from '../src/main/gateway/image'
 import { DEFAULT_IMAGE_EDIT_CONFIG } from '../src/shared/image-edit'
+import { imageCapabilitiesFor } from '../src/shared/image-capabilities'
 import { readMediaBuffer, saveBufferAsset } from '../src/main/store/media.repo'
 import { createImageModel, requireProvider } from '../src/main/gateway/factory'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -132,6 +133,8 @@ describe('image gateway drivers', () => {
         const submission = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/images/generations'))
         const wire = JSON.parse(String(submission?.[1]?.body))
         expect(wire.size).toBe(requestedRatio)
+        expect(wire).not.toHaveProperty('aspectRatio')
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/images/generations'))).toHaveLength(1)
         const stored = saveBufferAssetMock.mock.calls[0][1]
         const image = await loadImage(stored)
         expect([image.width, image.height]).toEqual([outputWidth, outputHeight])
@@ -498,6 +501,71 @@ describe('image gateway drivers', () => {
       expect(saveBufferAssetMock).toHaveBeenCalledTimes(1)
     })
 
+
+    // Actual gateway + actual installed SDK serialization, intercepted at the fetch transport.
+    // No provider call or real asset store: the request fields and decoded output are observed independently.
+    it.each([
+      { name: 'explicit relay ratio overrides source', specId: 'relay', aspectRatio: '16:9', size: 'auto', source: true, wireRatio: '16:9', wireSize: null, framing: false },
+      { name: 'auto relay ratio follows supported source', specId: 'relay', aspectRatio: 'auto', size: 'auto', source: true, wireRatio: '9:16', wireSize: null, framing: true },
+      { name: 'auto with no source size omits both fields', specId: 'relay', aspectRatio: 'auto', size: 'auto', source: false, wireRatio: null, wireSize: null, framing: false },
+      { name: 'explicit pixel size suppresses auto framing', specId: 'relay', aspectRatio: 'auto', size: '1024x1024', source: true, wireRatio: null, wireSize: '1024x1024', framing: false },
+      { name: 'official auto framing uses supported pixels only', specId: 'openai', aspectRatio: 'auto', size: 'auto', source: true, wireRatio: null, wireSize: '1024x1536', framing: true }
+    ] as const)('P 图真实 SDK multipart: $name', async (scenario) => {
+      const provider = makeProvider(scenario.specId)
+      requireProviderMock.mockReturnValue(provider)
+      const source = createCanvas(90, 160).toBuffer('image/png')
+      const square = createCanvas(32, 32)
+      square.getContext('2d').fillRect(0, 0, 32, 32)
+      const result = square.toBuffer('image/png')
+      const submit = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+        jsonResponse({ data: [{ b64_json: result.toString('base64') }] })
+      )
+      vi.mocked(createImageModel).mockResolvedValueOnce(createOpenAICompatible({
+        name: provider.id, baseURL: provider.baseURL, apiKey: provider.apiKey, fetch: submit
+      }).imageModel('gpt-image-2'))
+      generateImageMock.mockImplementationOnce((await vi.importActual<typeof import('ai')>('ai')).generateImage)
+      const forbiddenNetwork = vi.fn(async () => { throw new Error('unexpected real network') })
+      setImageNetworkFetch(forbiddenNetwork)
+      vi.stubGlobal('fetch', forbiddenNetwork)
+      const instruction = '把围巾换成蓝色'
+
+      await generateImageEditToAsset({
+        projectId: 'proj-1', providerId: 'p1', modelId: 'gpt-image-2', sourceMediaId: 'portrait',
+        prompt: instruction, size: scenario.size,
+        config: { ...DEFAULT_IMAGE_EDIT_CONFIG, instruction, size: scenario.size, aspectRatio: scenario.aspectRatio }
+      }, [source], undefined, undefined, scenario.source ? { width: 90, height: 160 } : undefined)
+
+      expect(forbiddenNetwork).not.toHaveBeenCalled()
+      expect(submit).toHaveBeenCalledTimes(1)
+      const [url, request] = submit.mock.calls[0]
+      expect(String(url)).toBe(provider.baseURL + '/images/edits')
+      expect(request?.method).toBe('POST')
+      expect(request?.body).toBeInstanceOf(FormData)
+      const form = request?.body as FormData
+      expect(form.get('aspectRatio')).toBe(scenario.wireRatio)
+      expect(form.get('size')).toBe(scenario.wireSize)
+      expect([...form.keys()].some((key) => key === 'image' || key === 'image[]')).toBe(true)
+      if (scenario.wireRatio) {
+        expect(form.get('size')).toBeNull()
+        expect(imageCapabilitiesFor(scenario.specId, 'gpt-image-2').ratios).toContain(scenario.wireRatio)
+      }
+      if (scenario.wireSize) {
+        expect(String(form.get('size'))).toMatch(/^\d+x\d+$/)
+        expect(imageCapabilitiesFor(scenario.specId, 'gpt-image-2').sizeOptions.some((option) => option.value === scenario.wireSize)).toBe(true)
+      }
+      expect(saveBufferAssetMock).toHaveBeenCalledTimes(1)
+      const stored = saveBufferAssetMock.mock.calls[0][1]
+      const image = await loadImage(stored)
+      if (scenario.framing) {
+        expect(String(form.get('prompt'))).toContain('保留第一张原图的画幅比例、取景')
+        expect(String(form.get('prompt'))).toContain(instruction)
+        expect([image.width, image.height]).toEqual([32, 57])
+      } else {
+        expect(form.get('prompt')).toBe(instruction)
+        expect(stored.equals(result)).toBe(true)
+        expect([image.width, image.height]).toEqual([32, 32])
+      }
+    })
 
     it('中转站兼容请求按能力表等待 10 分钟后中止，SDK 不重复提交', async () => {
       requireProviderMock.mockReturnValue(makeProvider('relay'))

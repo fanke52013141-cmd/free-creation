@@ -32,11 +32,13 @@ function providerFromSpec(specId: ProviderSpecId): ProviderSummary {
 function acceptsSpeechProvider(backend: SpeechBackend, specId: ProviderSpecId): boolean {
   if (backend === 'indextts') return false
   if (backend === 'minimax') return specId === 'minimax'
+  if (backend === 'qianwen') return specId === 'qianwen'
   return specId === 'volc-speech'
 }
 
 const EXPECTED_AUDIO_MODEL: Record<Exclude<SpeechBackend, 'indextts'>, string> = {
   minimax: DEFAULT_SPEECH_CONFIG.modelId,
+  qianwen: 'qwen-audio-3.0-tts-flash',
   volc: 'seed-audio-1.0'
 }
 

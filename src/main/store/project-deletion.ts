@@ -51,6 +51,7 @@ function removeExclusiveData(id: string): void {
     'external_runs',
     'director_publish_requests',
     'composite_runs',
+    'flow_selective_refresh_authorities',
     'flow_stage_send_grants',
     'flow_stage_operations',
     'flow_stage_turns',

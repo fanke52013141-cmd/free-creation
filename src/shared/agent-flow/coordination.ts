@@ -95,6 +95,8 @@ export interface AdoptionPreview {
   values: import('./assets').FlowAssetValue[]
 }
 export interface CoordinatorPort {
+  /** Main-only guard for a new, explicitly admitted selective refresh specialist effect. */
+  assertSelectiveRefreshEffect?(snapshot: import('./runtime-contracts').AgentTaskSnapshot, command?: import('./commands').NodeExecuteCommand): void
   previewAdoption?(input: AdoptionQuery): AdoptionPreview
   continuationReceipt?(input: import('./desktop-tasks').FlowAgentRun): FlowAgentReply | null
   run(raw: unknown): Promise<FlowAgentReply>

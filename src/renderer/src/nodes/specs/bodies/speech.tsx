@@ -26,7 +26,7 @@ import {
   SPEECH_BITRATES,
   SPEECH_EMOTIONS,
   MINIMAX_ASYNC_SPEECH_MODELS,
-  SPEECH_TEXT_LIMITS,
+  speechTextLimit,
   VOLC_REFERENCE_AUDIO_MAX_BYTES,
   VOLC_REFERENCE_AUDIO_MAX_COUNT,
   volcReferencePromptPrefix,
@@ -40,6 +40,13 @@ import {
   type SpeechEmotion
 } from '@shared/speech'
 import type { ProviderSpecId } from '@shared/types'
+import {
+  QIANWEN_LANGUAGE_HINTS,
+  QIANWEN_LANGUAGE_TYPES,
+  QIANWEN_SAMPLE_RATES,
+  defaultQianwenVoice,
+  qianwenSystemVoices
+} from '@shared/qianwen-tts'
 import {
   clearSelectedMediaHistory,
   MediaFileActions,
@@ -62,7 +69,14 @@ interface SubtitleSentence {
 /** 每种当前协议只接受对应供应商：MiniMax 与火山引擎原生 API 不能互相顶替。 */
 function acceptsProvider(backend: SpeechBackend, specId: ProviderSpecId): boolean {
   if (backend === 'minimax') return specId === 'minimax'
+  if (backend === 'qianwen') return specId === 'qianwen'
   return specId === 'volc-speech'
+}
+
+const QIANWEN_LANGUAGE_LABELS: Record<string, string> = {
+  zh: '中文 zh', en: '英语 en', fr: '法语 fr', de: '德语 de', ja: '日语 ja', ko: '韩语 ko',
+  ru: '俄语 ru', pt: '葡萄牙语 pt', th: '泰语 th', id: '印尼语 id', vi: '越南语 vi', es: '西班牙语 es',
+  it: '意大利语 it', ms: '马来语 ms', fil: '菲律宾语 fil', ar: '阿拉伯语 ar'
 }
 
 function subtitleSentences(shape: NodeBodyProps['shape']): SubtitleSentence[] {
@@ -103,8 +117,9 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
   const incomingReferences = countIncomingConnections(editor, shape.id, 'in-audio')
   const hasTextInput = Boolean(draft.trim()) || countIncomingConnections(editor, shape.id, 'in-text') > 0
   const uploadedReference = Boolean(config.referenceAudioId && config.referenceAudioPath)
+  const incomingVoiceProfiles = countIncomingConnections(editor, shape.id, 'in-voice')
   const referenceCount =
-    config.backend === 'minimax' ? 0 : incomingReferences + (uploadedReference ? 1 : 0)
+    config.backend === 'minimax' || config.backend === 'qianwen' ? 0 : incomingReferences + (uploadedReference ? 1 : 0)
   const { isArk, isSoundDesign, promptLabel, promptPlaceholder } = speechPromptMode(config)
   const maxReferences = isArk ? 6 - Number(Boolean(config.voiceId.trim())) : VOLC_REFERENCE_AUDIO_MAX_COUNT
   const maxReferenceBytes = isArk ? 15 * 1024 * 1024 : VOLC_REFERENCE_AUDIO_MAX_BYTES
@@ -125,8 +140,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
           acceptsProvider(config.backend, option.provider.specId) &&
           (config.backend === 'minimax'
             ? MINIMAX_ASYNC_SPEECH_MODELS.includes(option.model.id)
-            : ['seed-audio-1.0', ARK_AUDIO_MODEL].includes(option.model.id))
+            : config.backend === 'qianwen'
+              ? !option.model.operations || option.model.operations.includes('speech.synthesize')
+              : ['seed-audio-1.0', ARK_AUDIO_MODEL].includes(option.model.id))
       )
+  const isQwen3 = config.backend === 'qianwen' && config.modelId.trim().startsWith('qwen3-tts')
+  const systemVoices = config.backend === 'qianwen' ? qianwenSystemVoices(config.modelId) : []
+  const defaultVoice = config.backend === 'qianwen' ? defaultQianwenVoice(config.modelId) : ''
   const emotionOptions = SPEECH_EMOTIONS.filter((item) =>
     isSpeechEmotionSupported(config.modelId, item.value)
   )
@@ -134,9 +154,9 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
   const draftUnits = isArk ? [...draft.trim()].length : draft.length
   const limit = isArk
     ? ARK_AUDIO_PROMPT_LIMIT - [...arkAudioPromptPrefix(config.arkMode, referenceCount + Number(Boolean(config.voiceId.trim())))].length
-    :
-    SPEECH_TEXT_LIMITS[config.backend] -
+    : speechTextLimit(config.backend, config.modelId) -
     (config.backend === 'volc' ? volcReferencePromptPrefix(referenceCount).length : 0)
+  const limitText = config.backend === 'qianwen' && !isQwen3 ? `${draftUnits} 字` : `${draftUnits} / ${limit} 字`
 
   useEffect(() => {
     if (!providersLoaded) void loadProviders()
@@ -290,9 +310,15 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
       providerId: '',
       // 本地引擎没有云模型，留空避免被当成「未绑定模型」。
       modelId:
-        backend === 'indextts' ? '' : backend === 'volc' ? 'seed-audio-1.0' : 'speech-2.8-hd',
-      // 两家供应商的音色 ID 不兼容，切换时清空以免把旧 ID 发给另一家。
-      voiceId: ''
+        backend === 'indextts' ? '' : backend === 'volc' ? 'seed-audio-1.0' : backend === 'qianwen' ? 'qwen-audio-3.0-tts-flash' : 'speech-2.8-hd',
+      // 各供应商的音色 ID 不兼容，切换时清空以免把旧 ID 发给另一家。
+      voiceId: '',
+      qianwenVolume: 50,
+      qianwenPitch: 1,
+      qianwenSampleRate: 24000,
+      qianwenLanguageHint: '',
+      qianwenLanguageType: 'Auto',
+      qianwenInstruction: ''
     })
     markUndoPoint(editor, 'speech-backend')
   }
@@ -350,7 +376,8 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
         (option) => option.provider.id === config.providerId && option.model.id === config.modelId
       ) &&
       draftUnits <= limit &&
-      referenceCount <= maxReferences
+      referenceCount <= maxReferences &&
+      (config.backend !== 'qianwen' || Boolean(defaultVoice) || Boolean(config.voiceId.trim()) || incomingVoiceProfiles > 0)
 
   return (
     <div className="node-tts node-speech">
@@ -428,7 +455,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
               </AppSelect>
             </div>
             {providersLoaded && options.length === 0 && (
-              <InlineNoModelHint text="尚未配置可用语音模型" />
+              <InlineNoModelHint text={config.backend === 'qianwen' ? '尚未配置已验证的千问语音模型，请到模型设置添加千问连接并验证「语音合成」能力' : '尚未配置可用语音模型'} />
             )}
           </>
         )}
@@ -438,20 +465,49 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
       {!isLocal && (
         <div className="tts-section speech-voice-section">
           <NodeSectionTitle>音色</NodeSectionTitle>
+          {config.backend === 'qianwen' && systemVoices.length > 0 && (
+            <div className="tts-options speech-field-row" style={{ marginBottom: 6 }}>
+              <label className="opt-label">常用系统音色</label>
+              <AppSelect
+                className="gen-select small"
+                aria-label="千问常用系统音色"
+                value={config.voiceId || ''}
+                onPointerDown={(e) => e.stopPropagation()}
+                onChange={(e) => updateConfig({ voiceId: e.target.value })}
+              >
+                <option value="">默认（{defaultVoice}）</option>
+                {systemVoices.map((voice) => (
+                  <option key={voice} value={voice}>{voice}</option>
+                ))}
+                {config.voiceId.trim() && !systemVoices.includes(config.voiceId.trim()) && (
+                  <option value={config.voiceId.trim()}>{config.voiceId.trim()}</option>
+                )}
+              </AppSelect>
+            </div>
+          )}
           <input
             className="gen-input"
             aria-label="音色 ID"
             spellCheck={false}
             value={config.voiceId}
-            placeholder={config.backend === 'minimax' ? '音色 ID' : 'speaker 音色 ID（可选）'}
+            placeholder={config.backend === 'minimax' ? '音色 ID' : config.backend === 'qianwen' ? (defaultVoice ? `音色 ID（留空默认 ${defaultVoice}）` : '必填复刻/设计的音色 ID，或连接上游音色档案') : 'speaker 音色 ID（可选）'}
             onPointerDown={(e) => e.stopPropagation()}
             onChange={(e) => updateConfig({ voiceId: e.target.value })}
           />
+          {config.backend === 'qianwen' && (
+            <small className="tts-upload-hint">
+              {incomingVoiceProfiles > 0
+                ? '已连接上游音色档案，运行优先使用上游音色（须与当前千问连接、目标模型一致）。'
+                : !defaultVoice
+                  ? '该型号无系统音色，请填写音色 ID 或连接上游「音色设计 / 语音克隆」节点的音色档案。'
+                  : '支持手填复刻/设计得到的 voice_id，或连接上游音色档案。'}
+            </small>
+          )}
         </div>
       )}
 
-      {/* ── 参考音频：本地 IndexTTS 必填；火山可选 ── */}
-      {config.backend !== 'minimax' && (
+      {/* ── 参考音频：本地 IndexTTS 必填；火山可选（千问本节点不使用参考音频） ── */}
+      {(config.backend === 'volc' || isLocal) && (
         <div className="tts-section tts-reference-section speech-reference-section">
           <NodeSectionTitle>{isLocal ? '参考音频（必填）' : '参考音频（可选）'}</NodeSectionTitle>
           {uploadedReference ? (
@@ -541,7 +597,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
           className={`audio-text-meta ${draftUnits > limit ? 'over-limit' : ''}`}
           role={draftUnits > limit ? 'alert' : undefined}
         >
-          {draftUnits} / {limit} 字
+          {limitText}
         </div>
       </div>
 
@@ -652,6 +708,137 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             onPointerDown={(e) => e.stopPropagation()}
             onChange={(e) => updateConfig({ pronunciationTones: e.target.value })}
           />
+        </div>
+      )}
+
+      {/* ── 千问 AI 平台参数（Qwen-Audio / CosyVoice / Qwen3-TTS） ── */}
+      {config.backend === 'qianwen' && (
+        <div className="tts-section speech-parameter-panel">
+          <NodeSectionTitle>{isQwen3 ? 'Qwen3-TTS 参数' : '语音参数'}</NodeSectionTitle>
+          {!isQwen3 ? (
+            <>
+              <div className="tts-sliders">
+                <div className="speech-range-row">
+                  <label className="speech-range-label">语速</label>
+                  <RangeInput
+                    className="speech-range-input"
+                    aria-label="语速"
+                    min="0.5"
+                    max="2"
+                    step="0.05"
+                    value={config.speed}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => updateConfig({ speed: Number(e.target.value) })}
+                  />
+                  <input
+                    type="number"
+                    className="speech-range-number"
+                    aria-label="语速数值"
+                    min="0.5"
+                    max="2"
+                    step="0.05"
+                    value={config.speed}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => updateConfig({ speed: Number(e.target.value) })}
+                  />
+                </div>
+                <div className="speech-range-row">
+                  <label className="speech-range-label">音量</label>
+                  <RangeInput
+                    className="speech-range-input"
+                    aria-label="音量"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={config.qianwenVolume ?? 50}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => updateConfig({ qianwenVolume: Math.round(Number(e.target.value)) })}
+                  />
+                  <input
+                    type="number"
+                    className="speech-range-number"
+                    aria-label="音量数值"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={config.qianwenVolume ?? 50}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => updateConfig({ qianwenVolume: Math.round(Number(e.target.value)) })}
+                  />
+                </div>
+                <div className="speech-range-row">
+                  <label className="speech-range-label">音调</label>
+                  <RangeInput
+                    className="speech-range-input"
+                    aria-label="音调"
+                    min="0.5"
+                    max="2"
+                    step="0.05"
+                    value={config.qianwenPitch ?? 1}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => updateConfig({ qianwenPitch: Number(e.target.value) })}
+                  />
+                  <input
+                    type="number"
+                    className="speech-range-number"
+                    aria-label="音调数值"
+                    min="0.5"
+                    max="2"
+                    step="0.05"
+                    value={config.qianwenPitch ?? 1}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => updateConfig({ qianwenPitch: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+              <div className="tts-options speech-field-row speech-emotion-row">
+                <label className="opt-label">语言提示</label>
+                <AppSelect
+                  className="gen-select small"
+                  aria-label="千问语言提示"
+                  value={config.qianwenLanguageHint ?? ''}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onChange={(e) => updateConfig({ qianwenLanguageHint: e.target.value })}
+                >
+                  <option value="">自动判别</option>
+                  {QIANWEN_LANGUAGE_HINTS.map((code) => (
+                    <option key={code} value={code}>{QIANWEN_LANGUAGE_LABELS[code] ?? code}</option>
+                  ))}
+                </AppSelect>
+              </div>
+              <div className="tts-pronunciation-wrap" style={{ marginTop: 6 }}>
+                <label className="opt-label">语气指令（可选，≤500 字）</label>
+                <textarea
+                  className="gen-textarea tts short"
+                  aria-label="千问语气指令"
+                  rows={2}
+                  maxLength={500}
+                  placeholder="例如：用温柔亲切、略带笑意的语气朗读"
+                  value={config.qianwenInstruction ?? ''}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onChange={(e) => updateConfig({ qianwenInstruction: e.target.value })}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="tts-options speech-field-row speech-emotion-row">
+                <label className="opt-label">语种</label>
+                <AppSelect
+                  className="gen-select small"
+                  aria-label="千问 Qwen3 语种"
+                  value={config.qianwenLanguageType ?? 'Auto'}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onChange={(e) => updateConfig({ qianwenLanguageType: e.target.value })}
+                >
+                  {QIANWEN_LANGUAGE_TYPES.map((lang) => (
+                    <option key={lang} value={lang}>{lang === 'Auto' ? 'Auto（自动判别）' : lang}</option>
+                  ))}
+                </AppSelect>
+              </div>
+              <small className="tts-upload-hint">Qwen3-TTS 非流式单次最多 600 字，不支持语速/音量/音调与语气指令参数。</small>
+            </>
+          )}
         </div>
       )}
 
@@ -878,6 +1065,23 @@ export function SpeechSettings({ shape, editor }: NodeSettingsProps): React.JSX.
 
   return (
     <div className="node-settings speech-settings">
+      {config.backend === 'qianwen' && !config.modelId.trim().startsWith('qwen3-tts') && (
+        <div className="settings-row">
+          <label className="opt-label">采样率</label>
+          <AppSelect
+            className="gen-select small"
+            aria-label="千问采样率"
+            value={String(config.qianwenSampleRate ?? 24000)}
+            onChange={(e) => save({ qianwenSampleRate: Number(e.target.value) })}
+          >
+            {QIANWEN_SAMPLE_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {rate} Hz
+              </option>
+            ))}
+          </AppSelect>
+        </div>
+      )}
       {config.backend === 'minimax' && (
         <>
           {/* 码率与声道只被 MiniMax 异步通道的 audio_setting 读取；其他后端不收这两个字段，故不呈现。 */}

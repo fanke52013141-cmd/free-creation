@@ -57,7 +57,8 @@ export interface AgentModelContext {
 export interface AgentModelPort {
   review?(
     input: import('../../shared/agent-flow/review').ReviewContext,
-    signal: AbortSignal
+    signal: AbortSignal,
+    beforeDispatch?: () => void
   ): Promise<import('../../shared/agent-flow/review').ReviewModelVerdict>
   build?(
     input: import('../../shared/agent-flow/builder').BuildContext,

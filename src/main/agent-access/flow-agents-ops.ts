@@ -1,3 +1,4 @@
+import { isStageWorkspaceEnabled } from '../agent-flow/stage-workspace-host'
 import { graphCanvasScopeHash, graphCanvasVersion } from '../agent-flow/graph-canvas-version'
 // F8（一）flowAgents 族：把 GUI「Agent Flow 面板」的**观察**动作开放给外部 CLI/MCP。
 //
@@ -42,7 +43,7 @@ import {
 import type { StageDeliveryFact } from '../../shared/agent-flow/stage-contracts'
 import { getDb } from '../store/db'
 import { listAllCompositeVersions } from '../store/composite.repo'
-import { openProject } from '../store/projects.repo'
+import { openProject, readStageRevisionProject } from '../store/projects.repo'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { DesktopAccessError, type AccessDesktop } from './desktop'
 import { cooperateIsHumanDecision, previewValue, requestHumanDecision } from './human-decision'
@@ -63,6 +64,9 @@ export const FLOW_AGENT_OPERATION_IDS: ReadonlySet<AccessOperationId> = new Set(
   'flowRun.overview',
   'flowGraph.validate',
   'flowGraph.compile',
+  'flowPlan.suggest',
+  'flowMethod.export',
+  'flowMethod.importPreview',
   'flowGraph.propose',
   'flowGraph.preview',
   'flowGraph.list',
@@ -83,6 +87,8 @@ export interface FlowAgentOperationContext {
   desktop?: AccessDesktop | null
   /** 仅由 service 从受控传输请求注入，外部 input 不提供来源。 */
   clientId?: string
+  /** Derived from the authenticated transport session, not the self-reported client name. */
+  planPrincipal?: string
 }
 
 type HostDesktop = ConstructorParameters<typeof FlowAgentDesktopHost>[2]
@@ -91,6 +97,28 @@ type HostModel = ConstructorParameters<typeof FlowAgentDesktopHost>[3]
 /** 生效前失败：明确报错、无副作用（service 映射为 failed + 稳定错误码）。 */
 function refuse(code: string, detail?: string): never {
   throw new DesktopAccessError(code, false, detail)
+}
+
+/** D5 owns its selected stages until the active refresh admission is removed.
+ * Ordinary external collaboration must not project, confirm or forward that work.
+ * Select only existence; do not materialize a gate, task or artifact for this check. */
+function assertGenericCollaborationAllowed(projectId: string, nodeId: string): void {
+  let protectedStage: unknown
+  try {
+    protectedStage = getDb().prepare(`
+      SELECT 1 FROM flow_coordination_scope AS scope
+      JOIN flow_coordination_runs AS run
+        ON run.project_id = scope.project_id AND run.task_id = scope.task_id
+      WHERE scope.project_id = ? AND scope.node_id = ?
+        AND json_type(run.body_json, '$.stageRefresh') = 'object'
+        AND (json_extract(run.body_json, '$.stageRefresh.humanWait.nodeId') = scope.node_id
+          OR EXISTS (SELECT 1 FROM json_each(run.body_json, '$.stageRefresh.approvedNodeIds') AS stage
+                     WHERE stage.type = 'text' AND stage.value = scope.node_id))
+      LIMIT 1`).get(projectId, nodeId)
+  } catch {
+    refuse('FLOW_REFRESH_SCOPE_CHANGED', 'selective-refresh')
+  }
+  if (protectedStage) refuse('FLOW_REFRESH_SCOPE_CHANGED', 'selective-refresh')
 }
 
 function fail(error: unknown): never {
@@ -458,6 +486,7 @@ async function cooperateFlowAgent(
     await port.assertAgentScopeToolCalling(collaboration.projectId, collaboration.nodeId)
   // BL-01：提交成果 / 采纳意见是人工决定——外部 Agent 只能请求，必须由人在 GUI 允许。
   if (cooperateIsHumanDecision(collaboration)) {
+    assertGenericCollaborationAllowed(projectId, nodeId)
     const title = file.nodes.find((node) => node.id === nodeId)?.title ?? nodeId
     let confirmationMessage = `外部 Agent 想在节点「${title}」上${
       collaboration.action === 'submit' ? '提交选定成果并让流程继续' : '把下面这条意见记为「已采纳」'
@@ -519,6 +548,8 @@ async function cooperateFlowAgent(
     })
     if (!decision.ok) refuse(decision.code, decision.detail)
   }
+  // Ownership may change while a model check or an ordinary desktop prompt is pending.
+  assertGenericCollaborationAllowed(projectId, nodeId)
   const view = (await port.cooperate({
     input: collaboration,
     origin: { kind: 'external', clientId: context.clientId ?? 'cli' }
@@ -783,7 +814,10 @@ function overviewFlowRun(
   const file = openProject(projectId)
   const db = getDb()
   const nodeId = input.nodeId as string
-  const overview = new CoordinationStore(db).overview(projectId, nodeId, file)
+  const store = new CoordinationStore(db)
+  const strictRefreshFile = store.latest(projectId,nodeId)?.stageRefresh?.state==='awaiting_human'
+    ?readStageRevisionProject(projectId):null
+  const overview = store.overview(projectId,nodeId,file,strictRefreshFile)
   const canvasVersion = overview?.canvasVersion ?? (file ? graphCanvasVersion(db, file, nodeId) : undefined)
   return { projectId, overview, ...(canvasVersion ? { canvasVersion } : {}) }
 }
@@ -988,6 +1022,7 @@ async function confirmGraphOp(
   }
   if (preview.state !== 'preview')
     refuse('FLOW_BUILD_UNCONFIRMED', `graph preview state is ${preview.state}`)
+  if (preview.planRevision && !isStageWorkspaceEnabled(getDb(),projectId)) refuse('WORKSPACE_DISABLED')
   // BL-01 / AF-5.3：落画布是人工决定——外部只能请求，人在 GUI 允许后才走同一 commitFlowGraph。
   const decision = await requestHumanDecision({
     operation: 'flowGraph.confirm',
@@ -1002,6 +1037,7 @@ async function confirmGraphOp(
     }
   })
   if (!decision.ok) refuse(decision.code, decision.detail)
+  if (preview.planRevision && !isStageWorkspaceEnabled(getDb(),projectId)) refuse('WORKSPACE_DISABLED')
   let reply: { graphVersion: number; result?: unknown }
   try {
     reply = await context.desktop.run({ action: 'flow-graph', projectId, buildId }, undefined, 30000)
@@ -1039,6 +1075,8 @@ export async function runFlowAgentOperation(
   context: FlowAgentOperationContext
 ): Promise<unknown> {
   try {
+    if (operationId === 'flowAgent.inspect' || operationId === 'flowAgent.collaboration' || operationId === 'flowAgent.cooperate')
+      assertGenericCollaborationAllowed(input.projectId as string, input.nodeId as string)
     switch (operationId) {
       case 'flowAgent.inspect':
         return inspectFlowAgent(input, context)
@@ -1068,6 +1106,31 @@ export async function runFlowAgentOperation(
         return validateFlowGraphOp(input)
       case 'flowGraph.compile':
         return compileFlowGraphOp(input)
+      case 'flowPlan.suggest': {
+        assertActive(input.projectId as string,context,'flowPlan.suggest')
+        if (!context.planPrincipal) refuse('ACTOR_SCOPE_REQUIRED')
+        const suggest = graphPort().suggestPlan
+        if (!suggest) refuse('FLOW_AGENTS_UNAVAILABLE')
+        return await suggest(input,'external:'+context.planPrincipal)
+      }
+      case 'flowMethod.export':
+      case 'flowMethod.importPreview': {
+        const projectId=input.projectId as string
+        if (context.activeProjectId() !== projectId) refuse('FLOW_PROJECT_INACTIVE')
+        const port=graphPort()
+        try {
+          if(operationId==='flowMethod.export'){
+            if(!port.exportMethod)refuse('FLOW_AGENTS_UNAVAILABLE')
+            return {projectId,methodPackage:port.exportMethod(input)}
+          }
+          if(!port.importMethodPreview)refuse('FLOW_AGENTS_UNAVAILABLE')
+          return {projectId,preview:graphPreviewDto(await port.importMethodPreview(input))}
+        } catch(e) {
+          if(e instanceof Error && /^METHOD_[A-Z_]+(?:$|:)/.test(e.message))
+            refuse(e.message.split(':')[0], 'method-package')
+          throw e
+        }
+      }
       case 'flowGraph.propose':
         return await proposeGraphOp(input, context)
       case 'flowGraph.preview':

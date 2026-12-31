@@ -3,6 +3,8 @@ import type { PortSchemaRef } from './types'
 /** Renderer-safe registry; validators remain in node-schemas. */
 export function nodeSchemaRegistered(schema: PortSchemaRef): boolean {
   return (
+    `${schema.id}@${schema.version}` === 'flow.plan-text@1' ||
+    `${schema.id}@${schema.version}` === 'flow.script-card@1' ||
     `${schema.id}@${schema.version}` === 'json.any@1' ||
     `${schema.id}@${schema.version}` === 'review.decision@1' ||
     `${schema.id}@${schema.version}` === 'flow.state@1' ||

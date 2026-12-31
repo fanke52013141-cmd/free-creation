@@ -181,25 +181,43 @@ export async function commitFlowGraph(
   if (preview.state === 'committed') return preview
   if (preview.state !== 'preview') throw new Error('预览已取消')
   const file = await window.api.openProject(preview.projectId)
-  await applyPreviewToCanvas(editor, preview, async () => {
-    if (
-      useAppStore.getState().currentProject?.id !== preview.projectId ||
-      !file.ok ||
-      !file.data
-    )
-      throw new Error('画布已修改，请重新生成预览')
-    if ((await canvasSemanticRevision(editor, file.data)) !== preview.semanticRevision)
-      throw new StaleFlowPreviewError('画布已修改，请重新生成预览')
-  })
-  const result = await window.api.graphFlowAgent({
-    projectId: preview.projectId,
-    buildId: preview.buildId,
-    action: 'confirm'
-  })
-  if (!result.ok || !result.data)
-    throw new Error(result.ok ? '建图保存尚未确认' : result.error.message)
-  editor.select(...preview.nodes.map((node) => node.id as TLShapeId))
-  return result.data as FlowGraphPreview
+  const lease = preview.planRevision ? crypto.randomUUID() : undefined
+  if (lease) {
+    const receipt = await window.api.graphFlowAgent({
+      action:'plan-claim', projectId:preview.projectId, buildId:preview.buildId, lease
+    })
+    if (!receipt.ok) throw flowPreviewResponseError(receipt.error)
+  }
+  try {
+    await applyPreviewToCanvas(editor, preview, async () => {
+      if (
+        useAppStore.getState().currentProject?.id !== preview.projectId ||
+        !file.ok ||
+        !file.data
+      )
+        throw new Error('画布已修改，请重新生成预览')
+      // Last main-process recheck after awaited input/geometry work, before the synchronous canvas write.
+      if(lease){
+        const live=await window.api.graphFlowAgent({projectId:preview.projectId,buildId:preview.buildId,action:'authorize'})
+        if(!live.ok)throw flowPreviewResponseError(live.error)
+        if((live.data as FlowGraphPreview|null)?.state!=='preview')throw new StaleFlowPreviewError('预览已取消')
+      }
+      if ((await canvasSemanticRevision(editor, file.data)) !== preview.semanticRevision ||
+        useAppStore.getState().currentProject?.id !== preview.projectId)
+        throw new StaleFlowPreviewError('画布已修改，请重新生成预览')
+    })
+    const result = await window.api.graphFlowAgent({
+      projectId: preview.projectId,
+      buildId: preview.buildId,
+      action: 'confirm'
+    })
+    if (!result.ok || !result.data)
+      throw new Error(result.ok ? '建图保存尚未确认' : result.error.message)
+    editor.select(...preview.nodes.map((node) => node.id as TLShapeId))
+    return result.data as FlowGraphPreview
+  } finally {
+    if (lease) await window.api.graphFlowAgent({action:'plan-release', projectId:preview.projectId, buildId:preview.buildId, lease})
+  }
 }
 
 

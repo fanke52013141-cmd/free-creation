@@ -176,7 +176,7 @@ function validateVoiceProfile(value: unknown): string[] {
   if (!data) return ['根值必须是对象']
   const errors: string[] = []
   requiredString(data, 'voice_id', errors)
-  for (const field of ['provider', 'source', 'label', 'preview_media_id'] as const)
+  for (const field of ['provider', 'source', 'label', 'preview_media_id', 'provider_id', 'target_model', 'status'] as const)
     optionalString(data, field, errors)
   return errors
 }
@@ -261,6 +261,22 @@ export function validateNodeSchema(schema: PortSchemaRef, value: unknown): Schem
       const validator = schema.id === 'review.decision' ? ReviewDecisionSchema : FlowStateSchema
       const parsed = validator.safeParse(value)
       errors = parsed.success ? [] : ['结果不符合版本化 Agent Flow 契约']
+      break
+    }
+    case 'flow.plan-text@1': {
+      const root=value && typeof value==='object' && !Array.isArray(value)?value as Record<string,unknown>:null
+      errors=root && Object.keys(root).length===1 && typeof root.text==='string' && root.text.trim().length>0 && root.text.length<=4096?[]:['阶段交付必须只含 1–4096 字符非空 text 字段']
+      break
+    }
+    case 'flow.script-card@1': {
+      const root = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string,unknown> : null
+      const card = root?.proposal
+      const fields = ['role','scene','prop']
+      errors = root && Object.keys(root).length===1 && card && typeof card==='object' && !Array.isArray(card) &&
+        Object.keys(card).length===3 && fields.every(k=>{
+          const v=(card as Record<string,unknown>)[k]
+          return typeof v==='string' && !!v.trim() && v.length<=2048
+        }) ? [] : ['proposal 必须且只能包含 role、scene、prop 三段非空简短文本']
       break
     }
     case 'json.any@1':

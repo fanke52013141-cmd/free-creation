@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ProjectFile } from '../../shared/types'
 import type { NodeShape } from '../../shared/engine/executor-types'
 import { CoordinationStore } from './coordination-store'
+import { FlowTaskStore, agentThread } from './task-store'
 import { FlowReviewStore } from './review-store'
 import {
   DETERMINISTIC_PROJECTIONS,
@@ -104,8 +105,10 @@ export class FlowAssetStore {
 
   private isStaleProjection(projectId: string, nodeId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM flow_coordination_runs r JOIN json_each(r.body_json,'$.stageRefreshRequired') n
-      WHERE r.project_id=? AND n.value=? AND NOT EXISTS (
-        SELECT 1 FROM flow_coordination_runs x WHERE x.project_id=r.project_id AND x.node_id=r.node_id AND x.rowid>r.rowid)`).get(projectId,nodeId)
+      WHERE r.project_id=? AND (n.value=? OR EXISTS (
+        SELECT 1 FROM json_each(r.body_json,'$.config.graph.nodes') tool
+        WHERE json_extract(tool.value,'$.toolOf')=n.value AND json_extract(tool.value,'$.nodeId')=?))
+      AND NOT EXISTS (SELECT 1 FROM flow_coordination_runs x WHERE x.project_id=r.project_id AND x.node_id=r.node_id AND x.rowid>r.rowid)`).get(projectId,nodeId,nodeId)
   }
 
   private hasUnprojectedRevision(projectId: string,nodeId: string): boolean {
@@ -277,7 +280,9 @@ export class FlowAssetStore {
         this.assertWritable(input.projectId, input.nodeId, commandPermit)
         // D4 retains the saved canvas for comparison. No new ordinary submission can
         // use it while the latest owning flow marks this output stale or awaits projection.
-        if (!this.currentProjectionAvailable(input.projectId,input.nodeId))
+        if (this.hasUnprojectedRevision(input.projectId,input.nodeId) ||
+          (this.isStaleProjection(input.projectId,input.nodeId) &&
+           !this.authorizedRefreshOutput(input.projectId,input.nodeId,commandPermit)))
           fail('ASSET_OUTPUT_UNAVAILABLE')
         phase = 'source-projection'
         const card = savedCard(project, input.nodeId)
@@ -745,6 +750,60 @@ export class FlowAssetStore {
             : 'ASSET_STORAGE_FAILED',
         phase
       )
+    }
+  }
+
+  /** Permit only the exact new admitted command, never the stale canvas projection or a
+   * historical command/foreign lease. Remaining ordinary submission guards still execute. */
+  private authorizedRefreshOutput(
+    projectId: string,
+    nodeId: string,
+    permit?: { commandId: string; leaseId: string }
+  ): boolean {
+    if (!permit) return false
+    const row = this.db
+      .prepare(
+        `SELECT command_json,task_id FROM flow_commands
+      WHERE project_id=? AND target_node_id=? AND command_id=? AND lease_id=?
+      AND admitted=1 AND state='pending'`
+      )
+      .get(projectId, nodeId, permit.commandId, permit.leaseId) as
+      { command_json: string; task_id: string } | undefined
+    if (!row) return false
+    try {
+      const command = NodeExecuteCommandSchema.parse(JSON.parse(row.command_json))
+      if(command.projectId!==projectId||command.targetNodeId!==nodeId||
+        command.taskId!==row.task_id||command.commandId!==permit.commandId)return false
+      const store=new CoordinationStore(this.db)
+      // Private specialist commands carry the specialist task, not necessarily the
+      // parent coordinator field. Resolve it only through the persisted task snapshot.
+      const specialist=command.parentCoordinatorTaskId?null:
+        new FlowTaskStore(this.db).read(agentThread({projectId,agentNodeId:command.agentNodeId,taskId:command.taskId}))
+      const parent=command.parentCoordinatorTaskId??specialist?.snapshot.coordinatorTaskId
+      if(!parent)return false
+      const run=store.byTask(projectId,parent),admission=run?.stageRefresh
+      const target=run?.config.graph?.nodes.find(n=>n.nodeId===nodeId)
+      const owner=target?.toolOf??nodeId
+      if(!run||!admission||run.state!=='running'||admission.state!=='admitted'||
+        admission.scopeRevision!==run.scopeRevision||store.owner(projectId,nodeId)!==run.taskId||
+        !run.stageRefreshRequired?.includes(owner)||!admission.approvedNodeIds.includes(owner)||
+        admission.taskIds[owner]!==command.taskId)return false
+      if(target?.toolOf){
+        const stage=run.config.graph?.nodes.find(n=>n.nodeId===owner)
+        if(!specialist||specialist.snapshot.projectId!==projectId||specialist.snapshot.agentNodeId!==owner||
+          specialist.snapshot.taskId!==command.taskId||specialist.snapshot.coordinatorTaskId!==run.taskId||
+          specialist.snapshot.config.interactionMode!==(stage?.participation==='collaborative'&&stage.professional?.approval==='human'?'collaborative':'autonomous')||
+          specialist.state!=='running'||
+          (specialist.snapshot.config.interactionMode==='collaborative'&&
+            canonicalFlowJson(specialist.snapshot.humanGatePolicy?.allowed)!==canonicalFlowJson(['approve']))||
+          command.agentNodeId!==owner||!stage?.allowedNodeIds?.includes(nodeId)||
+          specialist.snapshot.effectiveInputPlan?.hash!==command.effectiveInputPlanHash||
+          !specialist.snapshot.targets.some(t=>t.nodeId===nodeId&&t.contractVersion===command.contractVersion))return false
+      }else if(specialist||run.nodeId!==command.agentNodeId||command.parentCoordinatorTaskId!==run.taskId)return false
+      return run.children.some(c=>c.nodeId===owner&&c.taskId===command.taskId&&
+        c.effectiveInputPlan?.hash===command.effectiveInputPlanHash&&!['cancelled','failed'].includes(c.state))
+    } catch {
+      return false
     }
   }
 

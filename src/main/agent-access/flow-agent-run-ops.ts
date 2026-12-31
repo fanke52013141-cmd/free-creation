@@ -1,3 +1,4 @@
+import { MethodSelectionSchema } from '../../shared/agent-flow/method-contracts'
 // F8（第二批）flowAgents 运行控制：flowAgent.run / pause / stop。
 //
 // 与 F8 第一批（只读观察）的关键区别：这三个动作会**推进内部 Agent 任务**，
@@ -82,6 +83,11 @@ export async function runFlowAgentRunOperation(
     // 运行需要渲染器在场：换项目/未打开时如实拒绝，而不是在没有执行者的情况下伪造受理。
     if (context.activeProjectId() !== projectId)
       refuse('ACTIVE_PROJECT_REQUIRED', 'project.open the target canvas first, then retry flowAgent.run')
+    const exact = input.methodVersion === undefined ? null : MethodSelectionSchema.safeParse(input.methodVersion)
+    if(exact && (!exact.success || input.action!=='start' ||
+      (exact.data.coordinatorNodeId && exact.data.coordinatorNodeId!==nodeId)))refuse('INVALID_INPUT','methodVersion')
+    const selected=exact?.success ? exact.data : undefined
+    if(selected && !port.runMethod)refuse('FLOW_AGENTS_UNAVAILABLE','method run is not registered')
     const raw = {
       projectId,
       nodeId,
@@ -207,7 +213,7 @@ ${v.kind==='json'?JSON.stringify(v.data):v.text}`
     let reply: unknown
     try {
       context.onRunning?.()
-      reply = await port.run(runInput.data)
+      reply = selected ? await port.runMethod!(runInput.data,selected) : await port.run(runInput.data)
     } catch (error) {
       fail(error)
     }

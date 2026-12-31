@@ -281,7 +281,7 @@ export function ttsFlowInputsValid(config: unknown, inputs: FlowInputValues[]): 
 export function speechFlowInputsValid(config: unknown, inputs: FlowInputValues[]): boolean {
   if (!speechFlowConfigValid(config)) return false
   const record = config as Record<string, unknown>
-  const backend = record.backend === 'volc' ? 'volc' : 'minimax'
+  const backend = record.backend === 'volc' ? 'volc' : record.backend === 'qianwen' ? 'qianwen' : 'minimax'
   // Unpinned models keep the conservative limit; the executor rechecks the resolved provider.
   const referenceLimit =
     record.modelId === ARK_AUDIO_MODEL
@@ -295,7 +295,7 @@ export function speechFlowInputsValid(config: unknown, inputs: FlowInputValues[]
         values.length > 0 &&
         values.every((value) => value.kind === 'text' || value.kind === 'markdown')
       )
-    if (backend === 'minimax' && targetPortId === 'in-voice')
+    if ((backend === 'minimax' || backend === 'qianwen') && targetPortId === 'in-voice')
       return (
         values.length === 1 &&
         values[0].kind === 'json' &&
@@ -341,13 +341,13 @@ export function imageEditFlowConfigValid(config: unknown): boolean {
 export function ttsFlowConfigValid(config: unknown): boolean {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return false
   const record = config as Record<string, unknown>
-  if (record.backend !== undefined && record.backend !== 'minimax') return false
+  if (record.backend !== undefined && record.backend !== 'minimax' && record.backend !== 'qianwen') return false
   if (['refMediaId', 'refMediaPath', 'promptMediaId', 'promptMediaPath'].some((key) => record[key]))
     return false
   try {
     const parsed = parseTtsConfig(JSON.stringify(config))
     return (
-      parsed.backend === 'minimax' &&
+      (parsed.backend === 'minimax' || parsed.backend === 'qianwen') &&
       !parsed.refMediaId &&
       !parsed.refMediaPath &&
       !parsed.promptMediaId &&
@@ -361,10 +361,10 @@ export function ttsFlowConfigValid(config: unknown): boolean {
 export function speechFlowConfigValid(config: unknown): boolean {
   if (!config || typeof config !== 'object' || Array.isArray(config)) return false
   const record = config as Record<string, unknown>
-  if (record.backend !== undefined && record.backend !== 'minimax' && record.backend !== 'volc')
+  if (record.backend !== undefined && record.backend !== 'minimax' && record.backend !== 'volc' && record.backend !== 'qianwen')
     return false
   return !(
-    record.backend === 'volc' &&
+    (record.backend === 'volc' || record.backend === 'qianwen') &&
     (Boolean(record.referenceAudioId) || Boolean(record.referenceAudioPath))
   )
 }
@@ -516,7 +516,7 @@ export const SPEECH_FLOW_PORTS: PortDecl[] = [
   {
     id: 'in-voice',
     name: '音色档案',
-    description: 'MiniMax 音色档案。',
+    description: '音色档案（MiniMax 或千问）。',
     dir: 'in',
     type: 'json',
     required: false,

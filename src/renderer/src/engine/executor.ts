@@ -156,7 +156,8 @@ interface WorkflowContext {
   checkDispatch?: (mayBill: boolean) => boolean
   dispatchWasBlocked?: () => boolean
   contextMaterial?: NodeExecutionContext['contextMaterial']
-  expectedAgentResume?: NodeExecutionContext['expectedAgentResume']
+  expectedAgentResume?: NodeExecutionContext['expectedAgentResume'],
+  expectedMethodStart?: NodeExecutionContext['expectedMethodStart']
   workflowInputs?: WorkflowInputOptions
   usedWorkflowInputs?: Set<string>
   controlledRequestId?: string
@@ -1100,6 +1101,7 @@ async function invokeExecutor(
     iteration: ctx.iteration,
     contextMaterial: ctx.contextMaterial,
     expectedAgentResume: ctx.expectedAgentResume,
+    expectedMethodStart: ctx.expectedMethodStart,
     externalRootReceipt: ctx.externalRootReceipt,
     missingFrameImages: ids => missingFrameImages(ctx.projectId, ids),
     resolveHumanTaskMedia: async (kind, mediaId) => {
@@ -2773,7 +2775,8 @@ export async function runNodeManually(
   contextMaterial?: NodeExecutionContext['contextMaterial'],
   compositeResume?: WorkflowContext['compositeResume'],
   compositeResumeInputs?: WorkflowContext['compositeResumeInputs'],
-  expectedAgentResume?: NodeExecutionContext['expectedAgentResume']
+  expectedAgentResume?: NodeExecutionContext['expectedAgentResume'],
+  expectedMethodStart?: NodeExecutionContext['expectedMethodStart']
 ): Promise<NodeExecutionResult> {
   if (inputOptions?.abortSignal?.aborted || compositeRunContext?.signal?.cancelled)
     return { status: 'skipped', reason: '任务已取消', cancelled: true }
@@ -2927,6 +2930,7 @@ export async function runNodeManually(
     compositeResumeInputs,
     contextMaterial,
     expectedAgentResume,
+    expectedMethodStart,
     workflowInputs: inputOptions
   }
   emitWorkflowEvent('workflow.started', '手动运行单个节点', ctx)

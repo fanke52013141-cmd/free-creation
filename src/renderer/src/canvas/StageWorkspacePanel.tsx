@@ -48,6 +48,7 @@ export interface PanelProps {
   memory: StageViewMemory
   controlRef: RefObject<WorkspaceNavigation | null>
   formal: ReactNode
+  formalHeading?: string
   fixed: ReactNode
   adoptionBase?: RevisionBase
   stageNames?: Record<string, string>
@@ -190,6 +191,7 @@ function StageWorkspaceContent({
   stillCurrent,
   load,
   formal,
+  formalHeading,
   fixed,
   formalText,
   adoptionBase,
@@ -694,6 +696,7 @@ function StageWorkspaceContent({
           <StageDraftPane
             record={view}
             formal={formal}
+            formalHeading={formalHeading}
             onEdit={(draft) => session.edit({ draft })}
             onFlush={() => void session.flush()}
             onRetry={() => void session.retry()}

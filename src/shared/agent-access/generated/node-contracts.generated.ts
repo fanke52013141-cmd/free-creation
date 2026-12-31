@@ -960,7 +960,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "音色档案",
-          "description": "连接上游 MiniMax 音色设计或语音克隆节点的音色档案；以连线传入的 voice_id 为准。未连接时使用节点内音色 ID，留空时使用系统音色 male-qn-qingse。",
+          "description": "连接上游 MiniMax 音色设计或语音克隆节点，或千问音色设计/音色复刻节点的音色档案；以连线传入的 voice_id 为准。MiniMax 留空时使用系统音色 male-qn-qingse；千问按目标模型使用官方默认音色。",
           "schema": "voice.profile@1"
         }
       ],
@@ -981,7 +981,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
     "typeId": "tts",
     "contractVersion": 4,
     "label": "语音克隆",
-    "description": "根据参考语音登记可复用音色 ID，连接语音合成节点使用。",
+    "description": "在 MiniMax 或千问登记参考语音的音色 ID，供语音合成复用。",
     "category": "audio",
     "creatable": true,
     "defaultSize": {
@@ -1013,7 +1013,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": true,
           "cardinality": "one",
           "name": "音色档案",
-          "description": "MiniMax 复刻登记出的可复用 voice_id。",
+          "description": "复刻出的可复用音色档案（MiniMax 或千问 voice_id；千问附目标模型与连接归属）。",
           "schema": "voice.profile@1"
         }
       ]
@@ -1065,7 +1065,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": true,
           "cardinality": "one",
           "name": "试听音频",
-          "description": "服务端返回的 hex 试听音频解码落盘后的资产。"
+          "description": "音色设计返回的试听音频解码落盘后的资产（MiniMax hex / 千问 Base64）。"
         }
       ]
     }

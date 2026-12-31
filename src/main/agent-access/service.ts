@@ -1,3 +1,4 @@
+import { isStageWorkspaceEnabled } from '../agent-flow/stage-workspace-host'
 import {stageActionFor} from '../../shared/agent-flow/workspace-transport'
 import {callExternalStage,publicStageReceipt} from './stage-workspace-ops'
 import { FlowAssetStore } from '../agent-flow/asset-store'
@@ -388,9 +389,19 @@ export class LocalAccessService {
           `${path}: ${issue?.message ?? 'invalid'}`.slice(0, 200)
         )
       }
-      if(workspace){
+      // Check the target before any persisted idempotency replay, including exact
+      // duplicates after the user switched canvases. No new package grants consent.
+      if(operationId==='flowMethod.importPreview' || (operationId==='flowAgent.run' && (checked.data as {methodVersion?:unknown}).methodVersion)){
+        const projectId=(checked.data as {projectId:string}).projectId
+        if(projectId!==this.options.activeProjectId())throw new AccessFailure('FLOW_PROJECT_INACTIVE','authorization')
+        if(!isStageWorkspaceEnabled(getDb(),projectId))throw new AccessFailure('WORKSPACE_DISABLED','authorization')
+      }
+      const planIntent = operationId === 'flowPlan.suggest'
+      if(workspace || planIntent){
         if(!receiptActorScope)throw new AccessFailure('ACTOR_SCOPE_REQUIRED','authorization')
         if((checked.data as {projectId:string}).projectId!==this.options.activeProjectId())throw new AccessFailure('ACTIVE_PROJECT_REQUIRED','authorization')
+        // Cached plan receipts cannot bypass a disabled project feature. Read/discard use their ordinary routes.
+        if(planIntent&&!isStageWorkspaceEnabled(getDb(),(checked.data as {projectId:string}).projectId))throw new AccessFailure('WORKSPACE_DISABLED','authorization')
       }
       if (spec.effect !== 'read') {
         key = request.idempotencyKey
@@ -407,7 +418,7 @@ export class LocalAccessService {
         const clientScope=request.clientId==='cli'||!request.clientId?'cli':'mcp'
         const intent = createHmac('sha256', this.hmacKey)
           .update(JSON.stringify({ operationId, version: spec.operationVersion ?? 1, input: checked.data,
-            ...((continuation||workspace)?{receiptActorScope,clientScope}:{}) }))
+            ...((continuation||workspace||planIntent)?{receiptActorScope,clientScope}:{}) }))
           .digest('hex')
         const old = getDb()
           .prepare(
@@ -426,6 +437,33 @@ export class LocalAccessService {
             operationResponseSchema(operationId).parse(result)
             diagnostic('completed')
             return result
+          }
+          if(operationId==='flowMethod.importPreview' && old.status==='completed') {
+            const projectId=(checked.data as {projectId:string}).projectId
+            const archived=result.data as {preview?:{buildId?:unknown}} | null
+            const buildId=archived?.preview?.buildId
+            if(typeof buildId!=='string')throw new AccessFailure('NOT_FOUND','reconcile')
+            // An idempotency receipt does not resurrect a discarded or missing
+            // method proposal. Observe the current, project-scoped graph view;
+            // never rebuild it or reuse any past approval.
+            const view=await runFlowAgentOperation('flowGraph.preview',{projectId,buildId},{
+              activeProjectId:this.options.activeProjectId,diagnostics:{requestId:request.requestId,traceId:base.traceId,spanId}
+            }) as {projectId:string;preview:{buildId:string}|null}
+            if(view.projectId!==projectId || !view.preview || view.preview.buildId!==buildId)
+              throw new AccessFailure('NOT_FOUND','reconcile')
+            result.data=view
+            operationResponseSchema(operationId).parse(result)
+          }
+          if(planIntent && old.status==='completed' && result.data && typeof result.data==='object' && 'buildId' in result.data) {
+            // Never answer an old request with fresh confirmation authority, and never
+            // re-create a missing preview merely to satisfy a replay.
+            const projectId=(checked.data as {projectId:string}).projectId
+            const view=await runFlowAgentOperation('flowGraph.preview',{projectId,buildId:result.data.buildId},{
+              activeProjectId:this.options.activeProjectId,diagnostics:{requestId:request.requestId,traceId:base.traceId,spanId}
+            }) as {preview:{state:string}|null}
+            if(!view.preview)throw new AccessFailure('NOT_FOUND','reconcile')
+            result.data={...result.data,state:view.preview.state}
+            operationResponseSchema(operationId).parse(result)
           }
           if(continuation&&old.status==='completed'&&result.data&&typeof result.data==='object')
             result.data={...result.data,historicalReplay:true}
@@ -863,6 +901,7 @@ export class LocalAccessService {
           desktop: this.options.desktop,
           requestId: request.requestId,
           clientId: request.clientId ?? 'cli',
+          ...(planIntent && receiptActorScope ? {planPrincipal:(request.clientId==='cli'||!request.clientId?'cli':'mcp')+':'+receiptActorScope}:{}),
           ...(key ? { idempotencyKey: key } : {}),
           diagnostics: { requestId: request.requestId, traceId: base.traceId, spanId }
         }

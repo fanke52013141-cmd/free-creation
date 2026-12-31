@@ -102,6 +102,9 @@ export interface CoordinationRun extends CoordinationTiming {
     humanTaskWaitRevision?: number
     humanTaskViewHash?: string
     humanTaskAttempt?: { commandId: string; submissionHash?: string }
+    /** Persist evidence of both exact C4 command attempts for refresh-only recovery/publication. */
+    refreshHumanOpen?: {commandId:string}
+    refreshHumanApplied?: {commandId:string;submissionHash:string}
     routedInputEdgeIds?: string[]
     publicationInputEdges?: import('../../shared/types').CanvasEdge[]
   }>
@@ -117,6 +120,9 @@ export interface CoordinationRun extends CoordinationTiming {
   /** Durable revision operation. Ordinary scheduler must never consume it. */
   stageRevision?: { revisionId: string; oldTaskId: string; newTaskId: string }
   stageRefreshRequired?: string[]
+  /** Host-only exact durable refresh admission and completed receipt. */
+  stageRefresh?: import('./selective-refresh-host-contract').ActiveSelectiveRefresh
+  stageRefreshHistory?: import('./selective-refresh-host-contract').SelectiveRefreshRecord[]
   revisionOrdinal?: number
   /** AF-05：局部返工轮次（用于派生新子任务身份，旧历史不改写）。 */
   reworkRound?: number
@@ -303,6 +309,34 @@ export class CoordinationStore {
       return undefined
     }
   }
+  /** The current, selected C4 gate may accept human input while the general scheduler
+   * is intentionally paused. Callers must supply metadata from the trusted saved primary.
+   * This returns identity only, never approval, permission, input body or a request to run. */
+  currentSelectiveRefreshHumanWait(run:CoordinationRun,nodeId:string,meta:Record<string,unknown>|undefined):
+    {nodeId:string;taskId:string;waitRevision:number;inputPlanHash:string}|null {
+    const a=run.stageRefresh,w=a?.humanWait
+    const latest=this.latest(run.projectId,run.nodeId)
+    if(!a||a.state!=='awaiting_human'||!w||run.state!=='waiting'||!run.paused||
+      run.stageRevision||run.waitRevision!==w.parentWaitRevision||run.scopeRevision!==a.scopeRevision||
+      a.approvedNodeIds.length!==1||a.approvedNodeIds[0]!==nodeId||w.nodeId!==nodeId||
+      a.taskIds[nodeId]!==w.taskId||!run.stageRefreshRequired?.includes(nodeId)||
+      latest?.taskId!==run.taskId||latest.revision!==run.revision||latest.stageRefresh?.operationId!==a.operationId||
+      !run.scopeIds.every(id=>this.owner(run.projectId,id)===run.taskId))return null
+    if(this.db.prepare(`SELECT 1 FROM flow_commands WHERE project_id=? AND state IN ('pending','unknown')
+      AND (task_id=? OR json_extract(command_json,'$.parentCoordinatorTaskId')=?)`).get(run.projectId,run.taskId,run.taskId)||
+      Object.values(a.taskIds).some(taskId=>this.db.prepare("SELECT 1 FROM flow_commands WHERE project_id=? AND task_id=? AND state IN ('pending','unknown')").get(run.projectId,taskId)))return null
+    const child=run.children.findLast(c=>c.nodeId===nodeId)
+    const binding=this.ownedHumanWait(run,nodeId,meta)
+    if(!child?.refreshHumanOpen||child.state!=='waiting'||child.taskId!==w.taskId||child.humanTaskWaitRevision!==w.waitRevision||
+      !binding||binding.runId!==run.taskId||binding.taskId!==w.taskId||binding.waitRevision!==w.waitRevision||
+      binding.inputPlanHash!==child.effectiveInputPlan?.hash)return null
+    const ledger=this.db.prepare(`SELECT state,admitted FROM flow_commands WHERE project_id=? AND task_id=?
+      AND target_node_id=? AND command_id=? AND principal='internal'`).get(run.projectId,w.taskId,nodeId,child.refreshHumanOpen.commandId) as
+      {state:string;admitted:number}|undefined
+    if(ledger?.state!=='skipped'||ledger.admitted!==1||
+      Number(this.db.prepare('SELECT COUNT(*) FROM flow_commands WHERE project_id=? AND task_id=?').pluck().get(run.projectId,w.taskId))!==1)return null
+    return {nodeId,taskId:w.taskId,waitRevision:w.waitRevision,inputPlanHash:binding.inputPlanHash}
+  }
   release(run: CoordinationRun): void {
     this.db
       .prepare('DELETE FROM flow_coordination_scope WHERE project_id=? AND task_id=?')
@@ -451,7 +485,9 @@ export class CoordinationStore {
    * 可回放事件时间线。事件来源归因：human.* 记 user，其余协调器可信事件记 agent。
    * 不写任何状态；权威仍是命令账本与运行实例，本视图仅供总览/回放。
    */
-  overview(projectId: string, nodeId: string, file?: ProjectFile | null): FlowRunOverview | null {
+  overview(projectId: string, nodeId: string, file?: ProjectFile | null,
+    strictRefreshFile?: ProjectFile | null
+  ): FlowRunOverview | null {
     const run = this.latest(projectId, nodeId)
     if (!run) return null
     const rows = this.db
@@ -530,6 +566,14 @@ export class CoordinationStore {
         ? { passed: review.decision.passed, feedback: review.decision.feedback }
         : {})
     }))
+    // D5 pauses the ordinary scheduler intentionally while the new C4 waits. Only trusted
+    // current-primary metadata with the exact persisted owner/task/plan binding can describe it.
+    const refreshNode=run.stageRefresh?.humanWait?.nodeId
+    const savedRefresh= strictRefreshFile?.meta.id===projectId
+      ? strictRefreshFile.tldrawSnapshot as {store?:Record<string,{meta?:Record<string,unknown>}>} : undefined
+    const selectiveRefreshHumanWait=refreshNode && savedRefresh
+      ? this.currentSelectiveRefreshHumanWait(run,refreshNode,savedRefresh.store?.[refreshNode]?.meta)
+      : null
     // Match the child the coordinator would advance. This is read-only evidence,
     // not an authorization to accept an old result or bypass confirmation.
     const adoptionChild = run.state === 'waiting' && run.code === 'HUMAN_ADOPTION_REQUIRED'
@@ -548,6 +592,7 @@ export class CoordinationStore {
       waitReason: coordinationWaitReason(run),
       canResumeDispatch: isDispatchOnlyWait(run, events.at(-1)?.event ?? ''),
       ...(run.code ? { code: run.code } : {}),
+      ...(selectiveRefreshHumanWait?{selectiveRefreshHumanWait}:{}),
       ...(run.state === 'waiting' && run.code === 'FLOW_CONTEXT_OVER_BUDGET' &&
         run.contextWaitStageKey ? { contextMaterialWait: {
           stageKey: run.contextWaitStageKey, waitRevision: run.waitRevision,
@@ -601,9 +646,11 @@ export class CoordinationStore {
           ...(waitKind ? { waitKind } : {})
         }
       }),
-      staleNodeIds: [...new Set((run.reworkHistory ?? []).map((record) => record.nodeId))].filter(
-        (nodeId) => !run.children.some((child) => child.nodeId === nodeId && child.state === 'completed')
-      ),
+      staleNodeIds: [...new Set([
+        ...(run.reworkHistory ?? []).map(record=>record.nodeId).filter(
+          id=>!run.children.some(child=>child.nodeId===id&&child.state==='completed')),
+        ...(run.stageRefreshRequired??[])
+      ])],
       reviews,
       events
     }

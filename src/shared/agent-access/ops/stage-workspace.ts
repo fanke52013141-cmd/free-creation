@@ -7,6 +7,12 @@ type Group = Record<string, AccessOperationSpec>
 const read = { effect: 'read', idempotent: true, destructive: false, cost: 'none' } as const
 const write = { effect: 'write', idempotent: false, destructive: false, cost: 'none' } as const
 export const STAGE_OPERATIONS = {
+  'flowStage.refresh.discover':{...read,input:inputs.refreshDiscover,description:'查询当前已保存运行的待刷新环节、固定输入版本差异与原受信主体回执，只读，不创建或续期许可。'},
+  'flowStage.refresh.resume':{effect:'execute',idempotent:false,destructive:false,cost:'possible',input:inputs.refreshResume,description:'本人已经提交当前新人工任务后，使用未过期原精确刷新许可继续同一操作；不提交人工内容、不复用旧任务或重开许可。'},
+  'flowStage.refresh.preview':{...read,input:inputs.refreshPreview,description:'预览本次选择性刷新、必要依赖、保留待刷新范围与可核验费用上限；不执行。明确指定operationId。'},
+  'flowStage.refresh.apply':{effect:'execute',idempotent:false,destructive:false,cost:'possible',interactive:true,input:inputs.refreshApply,description:'申请桌面本人核对精确刷新范围和权威费用上限后执行；不得用客户端批准标志、旧采用许可或未知价格。'},
+  'flowStage.refresh.inspect':{...read,input:inputs.refreshInspect,description:'由原受信主体查询精确刷新操作的持久回执；无发送。'},
+  'flowStage.refresh.recover':{...write,input:inputs.refreshRecover,description:'只核对原刷新操作已发出的命令及确定提交，不新发命令、模型请求或自动补未发波次。'},
   'flowStage.revisionHistory.list': {
     ...read,
     input: inputs.listRevisionHistory,
@@ -126,6 +132,12 @@ export const STAGE_OPERATIONS = {
   }
 } as const satisfies Group
 export const STAGE_OUTPUTS = {
+  'flowStage.refresh.discover':StageOutputs.refreshDiscover,
+  'flowStage.refresh.resume':StageOutputs.refreshResume,
+  'flowStage.refresh.preview':StageOutputs.refreshPreview,
+  'flowStage.refresh.apply':StageOutputs.refreshApply,
+  'flowStage.refresh.inspect':StageOutputs.refreshInspect,
+  'flowStage.refresh.recover':StageOutputs.refreshRecover,
   'flowStage.revisionHistory.list': StageOutputs.listRevisionHistory,
   'flowStage.revisionHistory.clone': StageOutputs.cloneRevisionHistory,
   'flowStage.previewAdoption': StageOutputs.previewAdoption,

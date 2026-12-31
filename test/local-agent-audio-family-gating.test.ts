@@ -229,7 +229,7 @@ describe('音色设计 voice-design（零成本门禁）', () => {
       })
     )
     expect(result.status).toBe('skipped')
-    expect(result.reason).toContain('未选择 MiniMax 供应商')
+    expect(result.reason).toContain('未选择音色设计供应商')
     expect(spend).toEqual([])
   })
 })

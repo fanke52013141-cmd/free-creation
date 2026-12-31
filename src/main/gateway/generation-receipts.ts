@@ -31,6 +31,11 @@ export interface GenerationJournal {
 /** Main-owned human decision; never supplied by the generation request. */
 export type ConfirmUnacceptedSpeech = (createdAt: number) => Promise<boolean>
 
+/** 回执占位行是否仍在本进程飞行中；5xx/断网后残留的占位属于待人工核对事实，不是活跃执行。 */
+export function isGenerationReceiptTaskActive(taskRowId: string): boolean {
+  return active.has(taskRowId)
+}
+
 export const digest = (value: unknown): string =>
   createHash('sha256').update(canonicalFlowJson(value)).digest('hex')
 

@@ -11,6 +11,7 @@ const statusLabels = {
 export function StageDraftPane({
   record,
   formal,
+  formalHeading = '当前正式稿',
   onEdit,
   onFlush,
   onRetry,
@@ -20,6 +21,7 @@ export function StageDraftPane({
 }: {
   record: DraftSnapshot
   formal: ReactNode
+  formalHeading?: string
   onEdit: (value: string) => void
   onFlush: () => void
   onRetry: () => void
@@ -29,7 +31,7 @@ export function StageDraftPane({
 }): React.JSX.Element {
   return (
     <>
-      <h2>当前正式稿</h2>
+      <h2>{formalHeading}</h2>
       <div className="sw-formal">{formal}</div>
       <div className="sw-heading">
         <h2>我的试稿</h2>

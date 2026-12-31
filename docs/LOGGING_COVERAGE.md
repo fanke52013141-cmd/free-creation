@@ -1836,3 +1836,62 @@ GUI/CLI/MCP 的授权拒绝都不能产生模型调用；浏览器替身不是�
 
 D4 正式稿采用：GUI IPC、CLI 和 MCP 复用主进程同一个处理器；五个动作有 workspace.adoption.started 与 completed/failed 终态，含操作、入口、阶段、耗时和受限业务码，不含修订正文、原始素材路径、许可、输入、输出或密钥。提交、发布与投影是不同事实，不能由运行开始日志推断已发布。
 历史正式稿清单与独立复制分别按 workspace.revision_history.started 及 completed/failed 记录；日志不含历史正文，复制成功不代表采用或执行。
+
+D5 选择性刷新使用 workspace.selective_refresh.started/completed/failed；记录入口、操作、阶段、耗时与稳定业务码，不记录材料正文、令牌、用户账号、定价凭据或私有授权。
+
+### Agent Flow D7 方法复用
+
+桌面方法包 export/inspect/import 分别复用 `agent.desktop.started/completed/failed`，以 `phase=method-*` 对应；只记 trace/span、阶段、耗时与稳定错误码。导出内容、目标绑定、真实路径、模型连接和凭据不记入事件。外部入口沿用 local-agent 的操作诊断；实际运行沿用已有的协调器/执行器终态，不重复生成一次模型或命令记录。
+
+## 千问 AI 平台语音合成、音色设计与音色复刻（2026-12-31）
+
+适用需求：语音合成（`speech`）、音色设计（`voice-design`）、音色复刻（`tts`）兼容千问 AI 平台原生协议（连接协议与供应商 `specId` 均为 `'qianwen'`，区别于旧 `'qwen'` 与网页 Cookie `'qianwen-web'`）。交付台账见 [79 千问语音三入口一致性交付台账](./local-agent-access/79-qianwen-voice-parity-2026-12-31.md)。
+
+### 1. 影响判断
+
+- 新增/修改执行与网络路径：
+  - 语音合成：`src/main/gateway/qianwen-voice.ts`（`generateQianwenSpeechToAsset` / `synthesizeQianwenAudioBuffer` / `downloadQianwenAudioUrl`）接入 `src/main/gateway/audio.ts` 的 `backend === 'qianwen'` 分支，复用 `withGenerationReceipt('speech.synthesize', ...)` 回执台账与 `IPC.gateway.speechGenerate` 既有人工核对弹窗回调。
+  - 音色设计：`src/main/gateway/voice.ts` 的 `provider?.specId === 'qianwen'` 分流到 `designQianwenVoiceAfterAdmission`（`generationAdmission.run` 准入后执行）。
+  - 音色复刻：`src/main/media/tts-transform.ts` 的 `transformQianwenTts`（`config.backend === 'qianwen'`）调用 `registerQianwenCloneVoice` 与 `generationAdmission.run`。
+  - 模型能力验证：`src/main/model-host/qianwen-validation.ts`（`validateQianwenCapability`）由 `http-validation-adapter.ts` 在 `connection.protocol === 'qianwen'` 时分流，GUI `models.validate` 与外部 `model.validate` 共用同一运行时。
+- 用户操作与可能失败步骤：参数预检（模型支持范围、地域限制、前缀、试听字数、参考音频时长/大小/采样率、目标模型与连接一致性）、鉴权与网络超时、上游 4xx/5xx、合成 OSS 下载或 Base64 解码、克隆 `create_voice`/`query_voice`/`delete_voice`、跨 `target_model` 或跨连接音色档案引用、结果不明时的重试拦截与人工解除。
+- 日志影响：新增千问复刻阶段 `node.stage` 与千问能力验证域事件；语音合成与音色设计复用公共执行器、`withGenerationReceipt` 台账与既有 `task.control.*` 诊断，不重复添加开始/终态事件。
+
+### 2. 事件与职责
+
+| 路径 | 日志事件或当前 trace 阶段 | 哪层负责 | 关联 ID | 允许记录的字段 | 敏感信息排除 |
+| --- | --- | --- | --- | --- | --- |
+| 千问音色复刻开始/参数预检 | `node.stage`（`phase = 'configuration'`，`operation: 'voice.clone'`） | `tts-transform.ts` `transformQianwenTts` | `runId`、`nodeId`、`traceId`（缺省标 `correlationMissing: true`，不补造） | `providerId`、`modelId`、受控文案 | `privateValues` 含 `config.voiceId`、`referenceAudioId`、`qianwenLanguageHint`；不记参考音频路径/原文/Base64 |
+| 千问音色复刻参考音频读取 | `node.stage`（`phase = 'reference-audio'`） | 同上 | 同上 | `mime`、`bytes`、小写扩展名、`durationMs`（有探测值时） | 不记文件名/绝对路径；私有值经 `redactDiagnosticText` 脱敏 |
+| 千问音色复刻提交/轮询/就绪 | `node.stage`（`phase = 'voice-registration'` 及 `onStage` 子阶段，如审核轮询） | 同上（经 `registerQianwenCloneVoice` 回调） | 同上 | `modelId`（`target_model`）、受控阶段文案 | 不记返回的 `voice_id`、试听/合成 Base64、音频 URL、Key |
+| 千问音色复刻失败 | `node.stage`（`level: 'error'`，记录发生时的 `phase`）+ 节点终态由公共执行器唯一记录 | `transformQianwenTts` catch 仅报当前阶段失败阶段事件并原样重抛；节点业务终态归公共执行器 | 同上 | 经 `privateValues` 脱敏的错误信息、`phase` | `media.ipc.ts` 外层失败上报 `privateValues` 同步包含 `qianwenLanguageHint` 并截断 500 字 |
+| 千问语音合成（`speech`） | 复用 `withGenerationReceipt('speech.synthesize', ...)`、`IPC.gateway.speechGenerate` 公共链路与公共执行器阶段诊断；千问无 `taskId` 绝不调 `journal.accepted()` | `qianwen-voice.ts` + `generation-receipts.ts` + 公共执行器 | 台账任务键、`projectId`、`nodeId`、`requestId`（由公共层携带） | 操作名 `'speech.synthesize'`、稳定 `GatewayError.code`（`INVALID_INPUT`/`UPSTREAM_ERROR`/`INVALID_RESPONSE`/`EMPTY_RESULT`/`GENERATION_REJECTED`/`TASK_OUTCOME_UNKNOWN`） | 不记签名 OSS URL（下载失败仅记 HTTP 状态码）、`output.audio.data`、API Key、朗读正文 |
+| 结果不明人工核对与解除拦截 | `task.control.started`（`'请求人工核对未受理的配音任务'`）与 `task.control.completed`（`'人工确认解除配音任务占位'` 或 `'配音任务占位保留'`，`state: released/unknown`） | `generation-receipts.ts` + `gateway.ipc.ts` 回调 | `projectId`、`nodeId`、台账 `taskId` | `status`、`state`、受控文案 | 不记弹窗细节里的请求参数/密钥/音频地址 |
+| 千问模型能力验证 | `model.request.started`（提交前预检通过后恰好一次）；终态 `model.request.completed`（verified）或 `model.request.failed`（failed） | `qianwen-validation.ts` `validateQianwenCapability` | `diagnostic = { connectionId, attributes: { operation, modelId: request.model.id } }` | 连接 ID、模型定义 ID、操作名、终态 `status`（`success`/`failed`）；域事件文案为固定常量 | 域事件不携带 `safeOutcome.message` 正文、不记临时 `voice_id`、音色 prompt、试听音频/Base64；返回给调用方的 `message` 中 `request.secret` 替换为 `***` |
+
+不适用的路径与去重说明：
+
+- `unsupported` 提交前预检（模型不支持合成/复刻/设计、无系统音色且不支持临时设计、非北京地域使用设计或需临时设计音色、非 `qianwen` 协议连接）在 `model.request.started` 之前直接返回 `status: 'unsupported'`，按预检拒绝口径不产生模型请求域事件。
+- `PROVIDER_DRIFTED` 与 `request.signal.aborted`（用户取消/连接漂移）在 `qianwen-validation.ts` 中原样重抛，不由本函数补发 `model.request.failed`，交由外层共享模型验证运行时记录唯一终态，避免双重终态。
+- 节点执行的统一成功/失败终态由公共执行器与节点运行台账唯一记录，`transformQianwenTts` / `generateQianwenSpeechToAsset` 不另发节点级重复终态事件。
+
+### 3. 字段与失败语义
+
+- 关联关系：复刻以执行器 `runId`/`nodeId`/根 `traceId` 串联 `node.stage`（无 `traceId` 的旧调用显式标 `correlationMissing`）；模型验证以 `connectionId` + 模型定义 ID + `operation` 关联一对开始/终态；合成回执以 `(project_id, kind='speech.synthesize', id)` 台账行与 `nodeId` 关联。
+- 错误码与失败阶段：
+  - 参数/音色匹配/前缀/试听字数/地域限制等本地预检在 `reserve()` 或首次 POST 之前抛出 `INVALID_INPUT` 类错误（零台账占位、零上游请求），音色档案跨供应商/跨连接/跨 `target_model` 拒绝在节点执行器标记 `diagnosticPhase: 'input'`。
+  - 上游 4xx 判明确拒绝，`journal.rejected()` 释放占位并抛 `GENERATION_REJECTED`，允许立即重试。
+  - 网络异常/超时/5xx/HTTP 200 但缺音频：保留 `status='submitted'` 且 `output IS NULL` 的占位，抛 `TASK_OUTCOME_UNKNOWN`（文案提示先到供应商核对，绝不伪造 `TASK_RECOVERABLE` 或 `success`）。
+  - 再次触发同输入合成时进入 `confirmUnacceptedSpeech` 原生警告弹窗（`dialog.showMessageBox`，60s 超时默认保留；GUI 与外部 `node.execute` 共用同一主进程原生弹窗，`project-delete-ops.ts` `isProjectTaskOccupied` 仅将本进程 `active` 集合内的在途 `speech.synthesize` `submitted` 占位计为占用，确保外部请求能到达此弹窗而非永久停在 `RESOURCE_BUSY`）：选「保留原任务」保留占位且零请求；选「确认未受理，解除拦截」仅删除匹配 `(id, project_id, kind, status='submitted', output IS NULL, input, updated_at)` 的占位行并抛 `GENERATION_REJECTED`（提示再次点击生成），解除本次绝不自动发 POST；用户下一次主动点击才作为新批次重新提交。
+- 音色复刻 `DEPLOYING` 与验证临时音色：`query_voice` 超时仍为部署中如实返回 `voiceStatus: 'DEPLOYING'` 与已登记的 `voice_id`（节点复用该 ID，不重复建音色）；模型验证创建的临时音色在 `finally` 中 best-effort `delete_voice`，清理结果只写入返回 `message`（清理成功提示已自动清理；失败提示到千问控制台手动删除，文案不含原始 `voice_id`），验证临时清理失败本身不回滚已完成的业务验证事实。
+- 高频事件：`query_voice` 为低频轮询（间隔等待，不逐帧/逐 token 记事件），只在阶段变化经 `onStage` 记录阶段消息；`node.stage` 与域事件总量有界。`emitDomainEvent` / `emitGatewayEvent` 写入失败不改变业务结果。
+
+### 4. 验证与边界
+
+- [x] 正常路径可定位开始与唯一终态（复刻阶段 `node.stage` + 公共执行器终态；验证一对 `model.request.started`/`model.request.completed`；合成台账提交与素材落盘完成）。
+- [x] 主要失败路径有阶段和稳定原因（`phase` + `GatewayError.code` + 台账状态码）。
+- [x] 超时/取消/重试/恢复语义已测：`qianwen-receipt.test.ts`（真实 `better-sqlite3 :memory:` + 真实 `withGenerationReceipt`，9 项通过；含 3 项外部占用前置对齐用例：5xx 残留 `submitted` 占位不被 `isProjectTaskOccupied` 误判为项目级活跃任务但同一意图未确认仍零重发、本进程飞行中占位仍占用项目、非占位与视频 `submitted` 判定不变）覆盖本地预检零占位零 POST、4xx 可重试、5xx/超时保留 `submitted` 与 `TASK_OUTCOME_UNKNOWN`、人工确认回调选保留不重发/选解除仅删行本次不重发/再次执行才发新 POST、`count=2` 批内已完成项命中台账不重发；`qianwen-validation.test.ts` 覆盖取消与 `PROVIDER_DRIFTED` 重抛不记重复失败终态、`unsupported` 预检零事件、脱敏与临时音色清理分支。
+- [x] 密钥/正文/签名 URL/Base64 排除：`qianwen-validation.test.ts` 与 `qianwen-external-access.test.ts` 验证模拟上游错误信息回传及外部 `model.validate` 失败回执不含 API Key 明文；代码核对域事件文案为固定常量、OSS 下载失败仅带 HTTP 状态码、`privateValues` 三处（`tts-transform.ts` 复刻与 `media.ipc.ts`）均含 `qianwenLanguageHint`。
+- [x] 定向门禁：`verify:logging`（含于 `guard:agent-parity` 日志门禁）在隔离沙箱 `D:\qw-verify-sandbox` 退出码 0。
+- [x] 真 Key 真实付费链路诊断与脱敏核验（2026-12-31，模型 `qwen-audio-3.0-tts-flash`，生产构建 `out/` + 真实桌面/CLI/MCP，0 mock）：三项 `model.validate` 真实验证产生 `model.request.started`/`model.request.completed` 事件对且临时验证音色 `delete_voice` 自动清理（返回文案不含 `voice_id`）；画布种子合成、`voice-design`（含试听）、`tts` 复刻（含 GUI 克隆）、接设计音色与复刻音色合成（含同幂等键重放零新增音频）、完全冷启动重开恢复与跨库导出/导入全程完成（`qa/qianwen-voice-parity-2026-12-31/realkey-receipt.json` `status='passed'`，30/30 检查通过）；真实运行库诊断事件经脱敏导出至 `qa/qianwen-voice-parity-2026-12-31/realkey-diagnostics-extract.jsonl`（脚本断言无 API Key 明文与 `sk-` 长串），`project.export` 包与全新导入库全目录（含 `app.db`）扫描明文 Key 均为 0；所有含加密凭据副本的临时测试数据目录均已删除。
+- 未验证边界：真 Key 下真实上游 5xx/超时/限流/配额耗尽未触发（真实异常下的原生人工核对弹窗与 `TASK_OUTCOME_UNKNOWN` 诊断字段在受控模拟层与假 Key 401 层验证过，见上方对应条目），日志接收/写入失败的故障注入未做千问专项用例；端到端台账与证据以 `docs/local-agent-access/79-qianwen-voice-parity-2026-12-31.md` 为准。

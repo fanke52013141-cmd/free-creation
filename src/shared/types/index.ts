@@ -323,6 +323,7 @@ export type ProviderSpecId =
   | 'doubao'
   | 'relay'
   | 'minimax'
+  | 'qianwen'
   | 'seedance'
   | 'volc-speech'
   | 'toapis'
@@ -520,6 +521,20 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
     baseURL: 'https://openspeech.bytedance.com',
     modality: 'audio',
     suggestions: ['seed-audio-1.0', 'doubao-seed-audio-1-5-261128']
+  },
+  {
+    id: 'qianwen',
+    label: '千问 AI 平台（语音）',
+    desc: '千问非实时语音合成、音色设计与音色复刻。默认华北 2（北京）地域地址；新加坡地域不支持音色设计。',
+    baseURL: 'https://cn-beijing.maas.qianwenaiapi.com/api/v1',
+    modality: 'audio',
+    suggestions: [
+      'qwen-audio-4-tts',
+      'qwen-audio-3.1-tts-plus',
+      'qwen-audio-3.1-tts-flash',
+      'qwen-audio-3.0-tts-plus',
+      'qwen-audio-3.0-tts-flash'
+    ]
   }
 ]
 

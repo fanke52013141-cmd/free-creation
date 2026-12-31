@@ -55,6 +55,7 @@ const option = name => { const at=process.argv.indexOf(name);return at>=0?proces
 const snapshotPath = option('--snapshot-file') || path.join(directory, 'contracts.json')
 const impactPath = option('--impact-file') || path.join(root, 'docs/local-agent-access/change-impact.json')
 const scope = [
+  'src/renderer/src/canvas/FlowPlanComposer.tsx','src/renderer/src/canvas/FlowGraphPreviewPanel.tsx','src/renderer/src/canvas/flow-build-actions.ts','src/renderer/src/canvas/use-plan-feature.ts','src/shared/node-schema-registry.ts',
   'src/renderer/src/engine/executor.ts', 'src/renderer/src/canvas/snapshot-restore.ts',
   'src/renderer/src/canvas/RunTimeline.tsx', 'src/renderer/src/canvas/CanvasSidePanel.tsx',
   'src/renderer/src/canvas/ChatSidePanel.tsx', 'src/renderer/src/canvas/ChatFloatingWindow.tsx',
@@ -91,6 +92,10 @@ const scope = [
   'src/renderer/src/canvas/StageWorkspacePanel.tsx','src/renderer/src/canvas/StageConversation.tsx',
   'src/renderer/src/canvas/StageDiscussionGrant.tsx','src/renderer/src/canvas/StageInputScope.tsx',
   'src/renderer/src/canvas/StageDraftPane.tsx','src/renderer/src/canvas/stage-workspace-client.ts',
+  'src/renderer/src/canvas/StageRefreshHistorical.tsx','src/renderer/src/canvas/StageSelectiveRefresh.tsx',
+  'src/renderer/src/canvas/FlowMethodTransfer.tsx','src/renderer/src/canvas/flow-method-actions.ts',
+  'src/main/ipc/flow-method-gui.ipc.ts',
+  'src/renderer/src/canvas/stage-selective-refresh-client.ts','src/renderer/src/canvas/use-stage-refresh-discovery.ts',
   'src/renderer/src/canvas/use-stage-workspace.ts','src/renderer/src/canvas/stage-view-memory.ts',
   'src/renderer/src/canvas/AgentStageStudio.tsx', 'src/renderer/src/canvas/use-agent-collaboration.ts',
   'src/renderer/src/canvas/human-gate-choices.ts', 'src/renderer/src/canvas/human-delivery.ts',

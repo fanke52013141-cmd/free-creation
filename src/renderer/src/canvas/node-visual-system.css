@@ -45,28 +45,19 @@
   color: var(--node-text);
 }
 
-/* Counter-translate the ports with the same curve to keep them on their wire anchors. */
+/* Hover is surface feedback only. Moving the hit box while it is hovered
+   makes a fixed edge pointer repeatedly enter/leave; it also moves port
+   hit regions away from the semantic wire anchors during the transition. */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .canvas-page .node-card-wrap {
-    --node-hover-lift: 0px;
-    --node-hover-time: 220ms;
-    --node-hover-easing: cubic-bezier(.22, 1, .36, 1);
-    translate: 0 var(--node-hover-lift);
     transition:
-      translate var(--node-hover-time) var(--node-hover-easing),
       box-shadow 220ms ease,
       outline-color 220ms ease;
   }
 
   .canvas-page .node-card-wrap:not(.is-selected):hover:not(:active):not(:has(.port-dot:hover)) {
-    --node-hover-lift: -3px;
     outline-color: var(--node-edge-hover);
     box-shadow: 0 6px 18px rgb(0 0 0 / 45%), 0 2px 6px rgb(0 0 0 / 30%);
-  }
-
-  .canvas-page .node-card-wrap > .port-dot {
-    translate: 0 calc(-1 * var(--node-hover-lift));
-    transition: translate var(--node-hover-time) var(--node-hover-easing);
   }
 }
 

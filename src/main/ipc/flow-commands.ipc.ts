@@ -29,6 +29,7 @@ import type { FlowCommandCancellation, FlowCommandGrant } from '../../shared/age
 export interface FlowCommandDesktop {
   ledger: FlowCommandLedger
   isActive(projectId: string): boolean
+  attachmentEpoch?(projectId:string):number|null
   deliver(grant: FlowCommandGrant, signal: AbortSignal): Promise<void>
 }
 
@@ -365,6 +366,7 @@ export function registerFlowCommandsIpc(
   connect?.({
     ledger,
     isActive,
+    attachmentEpoch:(id)=>isActive(id)?activeProjectEpoch:null,
     deliver: async (grant, signal) => {
       assertSendable(grant)
       if (!window() || window()!.isDestroyed())

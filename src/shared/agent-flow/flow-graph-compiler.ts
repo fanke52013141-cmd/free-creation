@@ -66,11 +66,15 @@ export interface CompiledGraph {
  */
 export interface FlowGraphPreview {
   source: 'graph'
+  /** Opaque main-process identities; never read from an external proposal. */
+  planRevision?: { scope: string; revision: number; request: string; digest: string; expiresAt: number }
   buildId: string
   projectId: string
   nodeId: string
   semanticRevision: string
   state: 'preview' | 'committed' | 'discarded'
+  /** Main-only origin marker; a disabled project cannot apply a pending method import. */
+  methodPreview?:true
   sourceGraph?: import('./flow-definition').FlowGraphSource
   committedScopeHash?: string
   graph: FlowGraph

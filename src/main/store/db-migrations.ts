@@ -1,3 +1,5 @@
+import { SELECTIVE_REFRESH_AUTHORITY_DDL } from '../agent-flow/selective-refresh-authority-schema'
+
 /**
  * SQLite schema migration is deliberately kept independent from Electron.
  * Tests can drive this small adapter with a fake database, while production
@@ -9,7 +11,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 55
+export const DB_SCHEMA_VERSION = 56
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -878,7 +880,9 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
     CREATE INDEX idx_flow_stage_revision_branch ON flow_stage_revisions(project_id,branch_id,phase);
     CREATE UNIQUE INDEX one_flow_stage_unsettled_adoption ON flow_stage_revisions(project_id,run_id)
       WHERE phase IN ('decision_saved','published');
-  `)
+  `),
+  // M56: immutable independent selective-refresh consent provenance (not a send grant).
+  (database) => database.exec(SELECTIVE_REFRESH_AUTHORITY_DDL)
 ]
 
 // The same immutable statements create new databases and identify pre-release
@@ -1082,7 +1086,7 @@ export function migrateDatabase(database: MigrationDatabase): number {
       (
         database
           .prepare(
-            "SELECT name FROM main.sqlite_schema WHERE type='table' AND name IN ('external_run_evidence','external_run_artifacts','flow_stage_branches','flow_stage_revisions')"
+            "SELECT name FROM main.sqlite_schema WHERE type='table' AND name IN ('external_run_evidence','external_run_artifacts','flow_stage_branches','flow_stage_revisions','flow_selective_refresh_authorities')"
           )
           .all() as Array<{ name: string }>
       ).map((row) => row.name)
@@ -1091,7 +1095,8 @@ export function migrateDatabase(database: MigrationDatabase): number {
       !names.has('external_run_evidence') ||
       !names.has('external_run_artifacts') ||
       names.has('flow_stage_branches') !== installed >= 54 ||
-      names.has('flow_stage_revisions') !== installed >= 55
+      names.has('flow_stage_revisions') !== installed >= 55 ||
+      names.has('flow_selective_refresh_authorities') !== installed >= 56
     ) {
       throw new Error('SQLite stage preview schema conflicts with the published M53 lineage')
     }

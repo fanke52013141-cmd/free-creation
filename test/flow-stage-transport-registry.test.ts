@@ -35,7 +35,7 @@ const actions = [
   'recoverAdoption',
   'cancelAdoption',
   'listRevisionHistory',
-  'cloneRevisionHistory'
+  'cloneRevisionHistory','refreshPreview','refreshApply','refreshInspect','refreshRecover','refreshDiscover','refreshResume'
 ] as const
 describe('Stage workspace public transport registration on the same runtime registry as CLI and MCP', () => {
   it.each(actions)('publishes flowStage.%s as an explicit strict operation', (name) => {
@@ -44,7 +44,7 @@ describe('Stage workspace public transport registration on the same runtime regi
         ? 'flowStage.revisionHistory.list'
         : name === 'cloneRevisionHistory'
           ? 'flowStage.revisionHistory.clone'
-          : 'flowStage.' + name
+          : name.startsWith('refresh')?'flowStage.refresh.'+name.slice('refresh'.length).toLowerCase():'flowStage.' + name
     ) as AccessOperationId
     expect(Object.hasOwn(ACCESS_OPERATIONS, id)).toBe(true)
     expect(operationSpec(id).input.safeParse({ ...target, humanConfirmed: true }).success).toBe(
@@ -103,4 +103,17 @@ it('one SDK connection keeps its own authority; equal client names on two connec
   expect(principals[0]).toMatch(/^[a-f0-9]{64}$/)
   expect(principals[0]).toBe(principals[2])
   expect(principals[1]).not.toBe(principals[0])
+})
+
+it('selective refresh has exact distinct reviewed-intent and generic envelope IDs; no forged fee/approval',()=>{
+ const base={projectId:'p',coordinatorId:'c',runId:'r',operationId:'intent'}
+ for(const [suffix,effect,interactive] of [['preview','read',false],['apply','execute',true],['inspect','read',false],['recover','write',false]] as const){
+   const spec=operationSpec(('flowStage.refresh.'+suffix) as AccessOperationId)
+   const input=suffix==='preview'?{...base,selectedNodeIds:['target']}:base
+   expect(spec.effect).toBe(effect)
+   expect(spec.interactive===true).toBe(interactive)
+   expect(spec.input.safeParse(input).success).toBe(true)
+   for(const extra of [{humanConfirmed:true},{confirmCost:true},{quote:{kind:'bounded',maxMinorUnits:0}},{actor:'local-owner'},{cost:0}])
+     expect(spec.input.safeParse({...input,...extra}).success).toBe(false)
+ }
 })

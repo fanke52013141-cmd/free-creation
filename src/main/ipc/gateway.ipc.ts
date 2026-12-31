@@ -44,7 +44,7 @@ import {
   submitVideoTask
 } from '../gateway/video'
 import { generateAudioToAsset, generateSpeechToAsset } from '../gateway/audio'
-import { designMiniMaxVoice } from '../gateway/voice'
+import { designVoice } from '../gateway/voice'
 import { cancelPendingGenerationRequest } from '../gateway/generation-admission'
 import { runGenerationRequest } from './generation-requests'
 
@@ -527,7 +527,7 @@ export function registerGatewayIpc(
         const result = await dialog.showMessageBox(win, {
           type: 'warning',
           title: '解除配音任务拦截',
-          message: '原配音任务没有返回任务号。请确认 MiniMax 没有受理该任务。',
+          message: '原配音任务未确认执行结果。请先到供应商控制台核对，确认供应商没有受理/计费该任务后再解除拦截。',
           detail: `原请求时间：${new Date(createdAt).toLocaleString()}\n如果原任务已受理，再次生成可能重复计费。解除拦截本身不会发送请求。`,
           buttons: ['确认未受理，解除拦截', '保留原任务'],
           defaultId: 1,
@@ -540,10 +540,10 @@ export function registerGatewayIpc(
       }, pendingSignal)))
   )
 
-  // 音色设计节点：返回试听音频资产与可复用的 voice_id。
-  ipcMain.handle(IPC.gateway.voiceDesign, (event, input: Parameters<typeof designMiniMaxVoice>[0], requestId?: string) =>
+  // 音色设计节点：返回试听音频资产与可复用的 voice_id（按供应商分流 MiniMax / 千问）。
+  ipcMain.handle(IPC.gateway.voiceDesign, (event, input: Parameters<typeof designVoice>[0], requestId?: string) =>
     wrapAsync(() => runGenerationRequest(event, requestId,
-      (signal) => designMiniMaxVoice(input, signal)))
+      (signal) => designVoice(input, signal)))
   )
 
   // 启动恢复：重启前仍在途的视频任务继续轮询

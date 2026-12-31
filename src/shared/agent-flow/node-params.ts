@@ -84,16 +84,26 @@ const speech = z
   .object({
     featureKey: featureKey.optional(),
     modelKey: bindingModelKey.optional(),
-    backend: z.literal('minimax').optional(),
+    backend: z.enum(['minimax', 'qianwen']).optional(),
     voice: z.string().trim().min(1).max(200).optional(),
-    speed: z.number().min(0.5).max(2).optional()
+    speed: z.number().min(0.5).max(2).optional(),
+    qianwenVolume: z.number().int().min(0).max(100).optional(),
+    qianwenPitch: z.number().min(0.5).max(2).optional(),
+    qianwenSampleRate: z.number().int().refine(
+      (value) => value === 8000 || value === 12000 || value === 16000 || value === 22050 || value === 24000 || value === 44100 || value === 48000,
+      'invalid Qianwen sample_rate'
+    ).optional(),
+    qianwenLanguageHint: z.string().trim().max(20).optional(),
+    qianwenLanguageType: z.enum(['Auto', 'Chinese', 'English', 'German', 'Italian', 'Portuguese', 'Spanish', 'Japanese', 'Korean', 'French', 'Russian']).optional(),
+    qianwenInstruction: z.string().max(500).optional()
   })
   .strict()
 
 const tts = z
   .object({
     modelKey: bindingModelKey.optional(),
-    backend: z.literal('minimax').optional()
+    backend: z.enum(['minimax', 'qianwen']).optional(),
+    qianwenLanguageHint: z.string().trim().max(20).optional()
     // featureKey：克隆执行器不使用功能绑定，明确拒绝。
   })
   .strict()

@@ -6,6 +6,65 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
+// Real user-style fixed bottom-edge re-hit: a moving wrapper can repeatedly
+// enter/leave a stationary pointer. Keep the original visual assertions below
+// and measure the actual NodeCard/port hit geometry in the running renderer.
+async function assertStationaryHoverGeometry(page,card,label,minimumPorts) {
+  await card.waitFor({state:'visible'})
+  await page.mouse.move(5,5)
+  await page.waitForTimeout(260)
+  const baseline=await card.evaluate(el=>{
+    const r=el.getBoundingClientRect(),style=getComputedStyle(el)
+    return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,selected:el.classList.contains('is-selected'),hovered:el.matches(':hover'),shadow:style.boxShadow,viewport:[innerWidth,innerHeight],ports:[...el.querySelectorAll(':scope > .port-dot')].map(port=>{const b=port.getBoundingClientRect();return {id:port.getAttribute('data-port-id'),x:b.left+b.width/2,y:b.top+b.height/2,relativeX:b.left+b.width/2-r.left,relativeY:b.top+b.height/2-r.top}})}
+  })
+  assert.equal(baseline.selected,false,`${label}: ordinary unselected NodeCard required`)
+  assert.equal(baseline.hovered,false,`${label}: neutral geometry must precede real hover`)
+  assert.ok(baseline.ports.length>=minimumPorts,`${label}: real ports must exist`)
+  assert.ok(baseline.left>=0&&baseline.top>=0&&baseline.right<=baseline.viewport[0]&&baseline.bottom<=baseline.viewport[1],`${label}: card must be within viewport`)
+  const point={x:(baseline.left+baseline.right)/2,y:baseline.bottom-1}
+  await page.mouse.move(point.x,point.y)
+  let active=true
+  const rehit=(async()=>{while(active){await page.mouse.move(point.x,point.y);await new Promise(resolve=>setTimeout(resolve,15))}})()
+  let witness
+  try {
+    witness=await card.evaluate(async(el,base)=>{
+      const started=performance.now(),ports=[...el.querySelectorAll(':scope > .port-dot')]
+      let frames=0,maxRectDrift=0,maxPortDrift=0,maxRelativePortDrift=0,portHits=0,portProbes=0,hoverFrames=0,hoverSwitches=0,translateFrames=0,shadowChanged=false,previous=null,stable=0,maxStable=0
+      while(performance.now()-started<2000){
+        await new Promise(resolve=>requestAnimationFrame(resolve))
+        if(performance.now()-started>2000)break
+        const r=el.getBoundingClientRect(),hover=el.matches(':hover'),style=getComputedStyle(el),geometry={left:r.left,top:r.top,right:r.right,bottom:r.bottom}
+        frames++;if(hover)hoverFrames++
+        if(previous){if(previous.hover!==hover)hoverSwitches++;const still=['left','top','right','bottom'].every(k=>Math.abs(previous.geometry[k]-geometry[k])<.25);stable=still?stable+1:0;maxStable=Math.max(maxStable,stable)}
+        previous={geometry,hover}
+        maxRectDrift=Math.max(maxRectDrift,...['left','top','right','bottom'].map(k=>Math.abs(geometry[k]-base[k])))
+        if(style.boxShadow!==base.shadow)shadowChanged=true
+        if(style.translate!=='none'||el.getAnimations().some(a=>a.transitionProperty==='translate'))translateFrames++
+        ports.forEach((port,i)=>{const b=port.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2,anchor=base.ports[i]
+          if(!anchor||port.getAttribute('data-port-id')!==anchor.id)throw Error('Hover changed visible port identity')
+          maxPortDrift=Math.max(maxPortDrift,Math.abs(x-anchor.x),Math.abs(y-anchor.y))
+          maxRelativePortDrift=Math.max(maxRelativePortDrift,Math.abs(x-r.left-anchor.relativeX),Math.abs(y-r.top-anchor.relativeY))
+          const hit=document.elementFromPoint(x,y);portProbes++;if(hit&&(hit===port||port.contains(hit)))portHits++
+        })
+      }
+      return {frames,maxStable,maxRectDrift,maxPortDrift,maxRelativePortDrift,portHits,portProbes,hoverFrames,hoverSwitches,translateFrames,shadowChanged,spotOpacity:getComputedStyle(el.querySelector('.node-hover-spot')).opacity}
+    },baseline)
+  } finally {
+    active=false
+    await rehit
+  }
+  assert.ok(witness.frames>=5&&witness.maxStable>=4,`${label}: at least four consecutive stable real frames`)
+  assert.ok(witness.maxRectDrift<.25,`${label}: hover must not move NodeCard hit geometry; ${JSON.stringify(witness)}`)
+  assert.ok(witness.maxPortDrift<.25&&witness.maxRelativePortDrift<.25,`${label}: screen and relative wire anchor geometry must remain fixed`)
+  assert.equal(witness.translateFrames,0,`${label}: no independent translation on the hover hit shell`)
+  assert.equal(witness.hoverSwitches,0,`${label}: fixed mouse position must not enter/leave repeatedly`)
+  assert.equal(witness.hoverFrames,witness.frames,`${label}: actual pointer remains on card`)
+  assert.equal(witness.portHits,witness.portProbes,`${label}: both screen-space port hit regions remain usable`)
+  assert.equal(witness.shadowChanged,true,`${label}: preserve surface shadow hover effect`)
+  assert.equal(witness.spotOpacity,'1',`${label}: preserve real visible pointer-follow spotlight`)
+  return witness
+}
+
 ;(async () => {
   const output = qaOutputPath(`qa/node-visual-v22-${Date.now()}`)
   fs.mkdirSync(output, { recursive: true })
@@ -111,6 +170,8 @@ const path = require('node:path')
     assert.ok(!(await asset.evaluate(node => node.classList.contains('is-selected'))))
     assert.equal(await asset.locator('.node-card').evaluate(n=>getComputedStyle(n).transform),'none')
     assert.equal(await asset.locator('.node-card').evaluate(n=>getComputedStyle(n).boxShadow),'none')
+    const hoverAssetGeometry=await assertStationaryHoverGeometry(page,asset,'Image asset',1)
+    await asset.hover()
     await page.screenshot({path:path.join(output,'image-content.png')})
     await asset.getByRole('button',{name:'创建裁剪节点并连接当前图片',exact:true}).click()
     assert.equal(await page.locator('[data-node-type="image-crop"]').count(),1)
@@ -132,6 +193,9 @@ const path = require('node:path')
     })
     const gen=page.locator('[data-node-type="image-gen"]')
     await page.waitForTimeout(350)
+    await page.evaluate(async()=>{const {useEditorStore}=await import('/src/stores/editor.ts');useEditorStore.getState().editor.selectNone()})
+    const hoverGeneratorGeometry=await assertStationaryHoverGeometry(page,gen,'Wired generator',2)
+    fs.writeFileSync(path.join(output,'hover-geometry.json'),JSON.stringify({asset:hoverAssetGeometry,generator:hoverGeneratorGeometry},null,2))
     assert.equal(await gen.locator('.reference-thumb').count(),3)
     assert.equal(await gen.locator('[data-reference-code="01T"]').count(),1)
     assert.equal(await gen.locator('.connected-input-value').count(),0)

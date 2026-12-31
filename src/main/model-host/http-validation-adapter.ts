@@ -24,6 +24,7 @@ import { opaqueId, parseProtocolJson } from '../gateway/protocol-ids'
 import { glmRequestBody } from '../gateway/glm-request'
 import { buildMiniMaxAsyncTtsBody, generateMiniMaxAsyncAudioBuffer } from '../gateway/audio'
 import { buildVoiceCloneBody } from '../gateway/voice'
+import { validateQianwenCapability } from './qianwen-validation'
 
 type JsonRecord = Record<string, unknown>
 
@@ -330,6 +331,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
         size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:fetch })
       return { status: 'verified', message: '已验证文生图并解码 1254 × 1254 PNG' }
     }
+    if (request.connection.protocol === 'qianwen') return validateQianwenCapability(request)
     if (request.operation === 'voice.clone') return validateMiniMaxVoiceClone(request)
     if (
       wantsImageInput(request.model, request.operation) &&

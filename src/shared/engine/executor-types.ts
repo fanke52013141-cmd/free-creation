@@ -171,6 +171,7 @@ export interface NodeExecutionContext {
   /** Desktop form submission scoped to the observed coordinator wait. */
   contextMaterial?: { taskId: string; waitRevision: number; text: string }
   /** Explicit resume from a verified pending human decision; never fall back to a new start. */
+  expectedMethodStart?: import('../agent-flow/method-contracts').MethodSelection
   expectedAgentResume?: { taskId: string; waitRevision: number; dispatchOnly?: true; adoptionDigest?:string; adoptionEventId?:string }
   node: CanvasNode
   shape: NodeShape

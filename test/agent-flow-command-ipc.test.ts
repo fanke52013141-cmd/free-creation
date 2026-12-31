@@ -34,6 +34,9 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => state.db }))
 vi.mock('../src/main/store/projects.repo', () => ({
+  // The stage-workspace handlers share registration with command IPC. These
+  // command-only tests must not touch the formal publication reader.
+  readStageRevisionProject: () => { throw Error('unexpected formal revision read in command fixture') },
   openProject: (id: string) => (state.file?.meta.id === id ? state.file : null),
   // The publication wait stat-gates on this path; a missing file falls back to
   // openProject on every tick, matching the pre-gate behavior in tests.

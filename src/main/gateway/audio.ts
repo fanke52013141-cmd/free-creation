@@ -29,6 +29,7 @@ import {
   isSpeechEmotionSupported,
   isSpeechLanguageBoostSupported,
   parsePronunciationTones,
+  speechTextLimit,
   voiceModifyOf,
   type SpeechConfig
 } from '../../shared/speech'
@@ -42,6 +43,7 @@ import { withGenerationReceipt, type ConfirmUnacceptedSpeech, type GenerationJou
 import { GatewayError } from './factory'
 import { CONTROL_TIMEOUT_MS, SYNTHESIS_TIMEOUT_MS, fetchUpstream } from './upstream-fetch'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
+import { generateQianwenSpeechToAsset } from './qianwen-voice'
 
 /**
  * 上游错误统一出口：服务商可能返回 JSON 错误体、嵌套 base_resp，
@@ -163,7 +165,7 @@ async function generateSpeechToAssetAfterAdmission(
   if (!text) throw new GatewayError('INVALID_INPUT', '朗读文本不能为空')
 
   const config = input.config
-  const limit = config.backend === 'volc' && input.modelId === ARK_AUDIO_MODEL ? 10000 : SPEECH_TEXT_LIMITS[config.backend]
+  const limit = config.backend === 'volc' && input.modelId === ARK_AUDIO_MODEL ? 10000 : speechTextLimit(config.backend, input.modelId)
   if ((input.modelId === ARK_AUDIO_MODEL ? [...text].length : text.length) > limit) {
     throw new GatewayError('INVALID_INPUT', `朗读文本超过 ${limit} 字符上限（当前 ${text.length}）`)
   }
@@ -187,6 +189,12 @@ async function generateSpeechToAssetAfterAdmission(
     return { asset, voiceId: spokenAs }
   }
 
+  if (config.backend === 'qianwen') {
+    if (p.specId !== 'qianwen') {
+      throw new GatewayError('INVALID_INPUT', '千问配音通道只能选择千问 AI 平台协议供应商')
+    }
+    return generateQianwenSpeechToAsset(p, { ...input, text }, signal, confirmUnacceptedSpeech)
+  }
   if (config.backend === 'volc') {
     if (input.modelId === ARK_AUDIO_MODEL && p.specId === 'volc-speech') {
       const endpoint = arkAudioEndpoint(p.baseURL)

@@ -282,7 +282,7 @@ export class FlowReviewHost {
               ...(audioInput ? { audioInput } : {}),
               ...(audioVideoInput ? { audioVideoInput } : {})
             },
-            controller.signal
+            controller.signal, scoped ? verifyGrant : undefined
           ),
           controller.signal
         )

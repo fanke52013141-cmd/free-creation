@@ -70,3 +70,74 @@ it('refuses an old conflicting Agent Flow QA preview schema without mutating its
     db.close()
   }
 })
+
+it('applies M56 once after published M53 and M54/M55, rolls back a partially created table and preserves prior evidence', () => {
+  const db = new Database(':memory:')
+  try {
+    db.pragma('foreign_keys = ON')
+    const stopAt55 = {
+      exec(sql: string) {
+        if (sql.includes('CREATE TABLE flow_selective_refresh_authorities'))
+          throw new Error('stop before refresh authority')
+        db.exec(sql)
+      },
+      pragma: (...args: Parameters<typeof db.pragma>) => db.pragma(...args),
+      prepare: (sql: string) => db.prepare(sql)
+    }
+    expect(() => migrateDatabase(stopAt55)).toThrow('stop before refresh authority')
+    expect(db.pragma('user_version', { simple: true })).toBe(55)
+    db.prepare("INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','fixture',1,1)").run()
+    db.prepare("INSERT INTO external_runs (id,project_id,mode,node_ids,status,created_at,updated_at) VALUES('before','p','single','[]','completed',1,1)").run()
+    db.prepare("INSERT INTO external_run_evidence VALUES('before','p',2,1)").run()
+    db.prepare("INSERT INTO external_run_artifacts VALUES('before','node','out',0,'run','image','fixture-media','digest')").run()
+    db.prepare("INSERT INTO flow_stage_branches VALUES('p','branch','{}','binding','fixture',NULL,NULL,'selection',1,'draft','',0,1)").run()
+    db.prepare("INSERT INTO flow_stage_revisions VALUES('p','rev','run','stage','branch','projected','{}')").run()
+    const priorRows = () => ['external_run_evidence','external_run_artifacts','flow_stage_branches','flow_stage_revisions']
+      .map((table) => db.prepare('SELECT * FROM '+table).all())
+    const originalRows = priorRows()
+    const schema = () => db.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all()
+    const originalSchema = schema()
+    expect(() => migrateDatabase({
+      ...stopAt55,
+      exec(sql: string) {
+        db.exec(sql)
+        if (sql.includes('CREATE TABLE flow_selective_refresh_authorities'))
+          throw new Error('simulated mid-M56 fault')
+      }
+    })).toThrow('simulated mid-M56 fault')
+    expect(db.pragma('user_version', { simple: true })).toBe(55)
+    expect(schema()).toEqual(originalSchema)
+    expect(priorRows()).toEqual(originalRows)
+    expect(migrateDatabase(db)).toBe(55)
+    expect(db.pragma('user_version', { simple: true })).toBe(56)
+    expect(migrateDatabase(db)).toBe(56)
+    expect(priorRows()).toEqual(originalRows)
+    db.prepare("INSERT INTO flow_selective_refresh_authorities VALUES('p','coordinator','run','op','owner','epoch','[]','[]','confirmed',1)").run()
+    expect(db.prepare('SELECT COUNT(*) FROM flow_selective_refresh_authorities').pluck().get()).toBe(1)
+    expect(migrateDatabase(db)).toBe(56)
+    expect(db.prepare('SELECT state FROM flow_selective_refresh_authorities').pluck().get()).toBe('confirmed')
+    expect(db.pragma('foreign_key_check')).toEqual([])
+  } finally {
+    db.close()
+  }
+})
+
+it('rejects both prematurely stamped authority table and missing M56 table without mutation', () => {
+  const db = new Database(':memory:')
+  try {
+    migrateDatabase(db)
+    const schema = () => db.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all()
+    db.pragma('user_version=55')
+    const premature = schema()
+    expect(() => migrateDatabase(db)).toThrow('SQLite stage preview schema conflicts with the published M53 lineage')
+    expect(db.pragma('user_version', { simple: true })).toBe(55)
+    expect(schema()).toEqual(premature)
+    db.exec('DROP TABLE flow_selective_refresh_authorities; PRAGMA user_version=56;')
+    const missing = schema()
+    expect(() => migrateDatabase(db)).toThrow('SQLite stage preview schema conflicts with the published M53 lineage')
+    expect(db.pragma('user_version', { simple: true })).toBe(56)
+    expect(schema()).toEqual(missing)
+  } finally {
+    db.close()
+  }
+})

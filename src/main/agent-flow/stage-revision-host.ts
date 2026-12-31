@@ -274,7 +274,12 @@ export class StageRevisionHost {
       .transaction(() => {
         const r = this.store.load(q.projectId, q.revisionId)
         if (!r) return deny(p.source === 'desktop' ? 'WORKSPACE_NOT_FOUND' : 'WORKSPACE_FORBIDDEN')
-        this.facts.authorized(r, p, r.phase === 'decision_saved' ? 'withdraw' : 'exact')
+        // A trusted desktop may recover the receipt of its completed withdrawal
+        // even when the original external actor's specific grant is permanently gone.
+        // This does not authorize that actor or allow publishing the withdrawn decision.
+        this.facts.authorized(
+          r, p, r.phase === 'decision_saved' || r.phase === 'withdrawn' ? 'withdraw' : 'exact'
+        )
         if (['cancelled', 'withdrawn'].includes(r.phase)) return this.store.receipt(r)
         if (r.phase === 'previewed') {
           r.phase = 'cancelled'

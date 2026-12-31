@@ -9,8 +9,10 @@ import {
   isSpeechEmotionSupported,
   parseSpeechConfig,
   SPEECH_TEXT_LIMITS,
+  speechTextLimit,
   type SpeechConfig
 } from '@shared/speech'
+import { qianwenHasSystemVoice } from '@shared/qianwen-tts'
 import { parseVoiceProfile } from '@shared/voice-design'
 import { inputJson, inputMedia, inputText } from '../inputs'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
@@ -133,22 +135,22 @@ export const speechExecutor = async (ctx: NodeExecutionContext): Promise<NodeExe
   })()
   const effectiveConfig = option ? {
     ...config,
-    backend: option.provider.specId === 'minimax' ? 'minimax' : option.provider.specId === 'volc-speech' ? 'volc' : config.backend,
+    backend: option.provider.specId === 'minimax' ? 'minimax' : option.provider.specId === 'volc-speech' ? 'volc' : option.provider.specId === 'qianwen' ? 'qianwen' : config.backend,
     emotion: isSpeechEmotionSupported(option.model.id, rawEmotion) ? rawEmotion : ''
   } : config
 
   const resolvedModel = option?.model.id ?? config.modelId
   const isArk = effectiveConfig.backend === 'volc' && resolvedModel === ARK_AUDIO_MODEL
   const refLimit = isArk ? 6 - Number(Boolean(config.voiceId.trim())) : VOLC_REFERENCE_AUDIO_MAX_COUNT
-  const limit = isArk ? ARK_AUDIO_PROMPT_LIMIT : SPEECH_TEXT_LIMITS[effectiveConfig.backend]
+  const limit = isArk ? ARK_AUDIO_PROMPT_LIMIT : speechTextLimit(effectiveConfig.backend, resolvedModel)
   const units = isArk ? [...text].length : text.length
   if (units > limit) {
     return { status: 'failed', reason: `朗读文本超过 ${limit} 字符上限（当前 ${units}）` }
   }
 
-  // 音色优先级：上游「音色设计」节点的音色档案 > 节点内填写的 Voice ID。
+  // 音色优先级：上游「音色设计 / 音色复刻」节点的音色档案 > 节点内填写的 Voice ID。
   const profile =
-    effectiveConfig.backend === 'minimax'
+    effectiveConfig.backend === 'minimax' || effectiveConfig.backend === 'qianwen'
       ? inputJson(ctx.inputs, 'in-voice')
           .map((value) => parseVoiceProfile(value))
           .find((value): value is NonNullable<typeof value> => value !== null)
@@ -182,25 +184,61 @@ export const speechExecutor = async (ctx: NodeExecutionContext): Promise<NodeExe
   if (
     effectiveConfig.backend === 'minimax' &&
     referenceAudioIds.length === 0 &&
-    profile?.provider === 'volc-speech'
+    (profile?.provider === 'volc-speech' || profile?.provider === 'qianwen')
   ) {
     return {
       status: 'failed',
-      reason: '火山 speaker ID 不能用作 MiniMax voice_id；请连接 MiniMax 音色设计/克隆结果或填写 MiniMax voice_id'
+      reason: profile?.provider === 'qianwen'
+        ? '千问音色 ID 不能用于 MiniMax 合成；请将配音后端切换为千问，或改用 MiniMax 音色'
+        : '火山 speaker ID 不能用作 MiniMax voice_id；请连接 MiniMax 音色设计/克隆结果或填写 MiniMax voice_id'
     }
   }
 
-  // 火山 speaker 在节点参数中填写，MiniMax 音色档案只会进入 MiniMax 请求。
+  // 千问跨供应商 / 跨连接 / 跨目标模型防护（官方要求：同地域同账号，合成 model == 创建时 target_model）。
+  if (effectiveConfig.backend === 'qianwen' && profile) {
+    if (profile.provider && profile.provider !== 'qianwen') {
+      return {
+        status: 'failed',
+        reason: `上游音色由 ${profile.provider} 创建，不能用于千问语音合成；请连接千问的音色设计/复刻结果`,
+        diagnosticPhase: 'input'
+      }
+    }
+    const currentProviderId = option?.provider.id ?? config.providerId
+    if (profile.provider_id && currentProviderId && profile.provider_id !== currentProviderId) {
+      return {
+        status: 'failed',
+        reason: '上游音色由另一个千问连接创建；千问要求创建与合成使用同一账号同一地域的连接，请统一连接后再执行',
+        diagnosticPhase: 'input'
+      }
+    }
+    if (profile.target_model && profile.target_model !== resolvedModel) {
+      return {
+        status: 'failed',
+        reason: `上游音色绑定的目标模型是 ${profile.target_model}，与当前合成模型 ${resolvedModel || '未选择'} 不一致（千问要求两者相同）；请把合成模型切换为 ${profile.target_model} 或断开音色档案连线`,
+        diagnosticPhase: 'input'
+      }
+    }
+  }
+
+  // 火山 speaker 在节点参数中填写，音色档案只会进入对应供应商的音色参数。
   const voiceId =
-    effectiveConfig.backend === 'minimax'
+    effectiveConfig.backend === 'minimax' || effectiveConfig.backend === 'qianwen'
       ? profile?.voice_id ?? config.voiceId.trim()
       : config.voiceId.trim()
+
+  if (effectiveConfig.backend === 'qianwen' && !voiceId && !qianwenHasSystemVoice(resolvedModel)) {
+    return {
+      status: 'failed',
+      reason: `千问模型 ${resolvedModel || '未选择'} 不支持系统音色，请填写复刻/设计的音色 ID，或连接上游音色档案`,
+      diagnosticPhase: 'input'
+    }
+  }
 
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
 
   try {
     const requestStartedAt = Date.now()
-    ctx.trace?.('request', 'info', `开始请求${effectiveConfig.backend === 'minimax' ? 'MiniMax 异步' : '火山'}语音合成`)
+    ctx.trace?.('request', 'info', `开始请求${effectiveConfig.backend === 'minimax' ? 'MiniMax 异步' : effectiveConfig.backend === 'qianwen' ? '千问' : '火山'}语音合成`)
     const result = await ctx.gateway.speechGenerate({
       generation: { nodeId: ctx.node.id, iteration: ctx.iteration },
       projectId: ctx.projectId,

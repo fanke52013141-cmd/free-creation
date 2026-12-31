@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { RefreshPreviewInputSchema,RefreshReferenceSchema,RefreshPreviewResultSchema,RefreshResultSchema,RefreshInspectResultSchema,RefreshDiscoverInputSchema,RefreshDiscoverResultSchema,RefreshResumeInputSchema } from './selective-refresh-transport'
 import {
   StageRevisionCloneInputSchema,
   StageRevisionHistoryListInputSchema,
@@ -28,6 +29,9 @@ const versioned = WorkspaceInputs.get.extend({
 })
 export const StageInputs = {
   ...WorkspaceInputs,
+  refreshPreview:RefreshPreviewInputSchema,
+  refreshApply:RefreshReferenceSchema,refreshInspect:RefreshReferenceSchema,refreshRecover:RefreshReferenceSchema,
+  refreshDiscover:RefreshDiscoverInputSchema,refreshResume:RefreshResumeInputSchema,
   listRevisionHistory: StageRevisionHistoryListInputSchema,
   cloneRevisionHistory: StageRevisionCloneInputSchema,
   previewAdoption: StageRevisionPreviewInputSchema,
@@ -46,6 +50,9 @@ export const StageInputs = {
 } as const
 export const StageOutputs = {
   ...WorkspaceOutputs,
+  refreshPreview:RefreshPreviewResultSchema,
+  refreshApply:RefreshResultSchema,refreshInspect:RefreshInspectResultSchema,refreshRecover:RefreshResultSchema,
+  refreshDiscover:RefreshDiscoverResultSchema,refreshResume:RefreshResultSchema,
   listRevisionHistory: StageRevisionHistoryListOutputSchema,
   cloneRevisionHistory: WorkspaceOutputs.fork,
   previewAdoption: StageRevisionPreviewOutputSchema,
@@ -114,6 +121,13 @@ export function isRevisionAction(action: StageAction): action is RevisionAction 
   )
 }
 export function stageActionFor(id: string): StageAction | undefined {
+  if(id==='flowStage.refresh.preview')return 'refreshPreview'
+  if(id==='flowStage.refresh.apply')return 'refreshApply'
+  if(id==='flowStage.refresh.inspect')return 'refreshInspect'
+  if(id==='flowStage.refresh.recover')return 'refreshRecover'
+  if(id==='flowStage.refresh.discover')return 'refreshDiscover'
+  if(id==='flowStage.refresh.resume')return 'refreshResume'
+  if(['flowStage.refreshPreview','flowStage.refreshApply','flowStage.refreshInspect','flowStage.refreshRecover','flowStage.refreshDiscover','flowStage.refreshResume'].includes(id))return
   if (id === 'flowStage.revisionHistory.list') return 'listRevisionHistory'
   if (id === 'flowStage.revisionHistory.clone') return 'cloneRevisionHistory'
   if (id === 'flowStage.listRevisionHistory' || id === 'flowStage.cloneRevisionHistory') return

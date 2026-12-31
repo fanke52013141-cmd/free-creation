@@ -1,3 +1,4 @@
+import { isRefreshAction } from '../../shared/agent-flow/selective-refresh-transport'
 import { revisionPreviewMetadata } from '../agent-flow/stage-revision-transport'
 import {
   StageOutputs,
@@ -11,6 +12,7 @@ import { AccessFailure } from './access-failure'
 export function publicStageReceipt(action: StageAction, value: unknown): unknown {
   // requestAccess is session-scoped; authorizeDiscussion returns current recipient/field labels.
   // Never store these bodies in the generic receipt. The desktop authority resolves live on replay.
+  if(isRefreshAction(action))return null // original authoritative receipt, no cached scope or refs
   if (action === 'previewAdoption') return revisionPreviewMetadata(value) // remove all before/after text & JSON
   if (action === 'cloneRevisionHistory') return StageOutputs.cloneRevisionHistory.parse(value) // receipt only; source reauthorization before every replay
   if (isRevisionAction(action)) return null // get authorized current state from the authoritative ticket on replay
@@ -40,7 +42,7 @@ export async function callExternalStage(
       action,
       {
         ...intent,
-        ...(key &&
+        ...(key && !isRefreshAction(action) &&
         (!isRevisionAction(action) ||
           action === 'previewAdoption' ||
           action === 'cloneRevisionHistory')

@@ -18,6 +18,8 @@ import { businessOperationAllowed, ipcMain } from '../security/license/business-
 import { hasSavedProjectSnapshot, openProject, readStageRevisionProject } from '../store/projects.repo'
 import { getDb } from '../store/db'
 import type { FlowCoordinatorHost } from '../agent-flow/coordinator-host'
+import { createSelectiveRefreshServices } from '../agent-flow/selective-refresh-services'
+import { isRefreshAction } from '../../shared/agent-flow/selective-refresh-transport'
 import { StageRevisionHost } from '../agent-flow/stage-revision-host'
 import { stageRevisionTransport } from '../agent-flow/stage-revision-transport'
 import {
@@ -71,7 +73,7 @@ function trustedEntry(raw: string): boolean {
     return false
   }
 }
-function isSender(w: BrowserWindow | null, e: IpcMainInvokeEvent): boolean {
+export function isTrustedFlowBusinessSender(w: BrowserWindow | null, e: IpcMainInvokeEvent): boolean {
   return (
     !!w &&
     !w.isDestroyed() &&
@@ -84,7 +86,8 @@ function isSender(w: BrowserWindow | null, e: IpcMainInvokeEvent): boolean {
 export function registerStageWorkspacesIpc(
   window: () => BrowserWindow | null,
   isActive: (id: string) => boolean,
-  coordinator?: FlowCoordinatorHost
+  coordinator?: FlowCoordinatorHost,
+  attachmentEpoch?: (id:string)=>number|null
 ): void {
   const db = getDb()
   const entry = (): BrowserWindow | null => {
@@ -114,6 +117,11 @@ export function registerStageWorkspacesIpc(
           )
       })
     : undefined
+  const refresh=coordinator?createSelectiveRefreshServices(db,{
+    coordinator,readProject:readStageRevisionProject,attachmentEpoch:attachmentEpoch??(()=>null),
+    active:id=>businessOperationAllowed()&&isActive(id)&&hasSavedProjectSnapshot(id)&&isStageWorkspaceEnabled(db,id),
+    getWindow:entry,trustedPages,trustedEntry,show:(w,opts)=>dialog.showMessageBox(w,opts)
+  }):undefined
   const { discussion, grants } = createWorkspaceDiscussionServices(host, openProject, entry)
   const handlers = {
     list: host.list.bind(host),
@@ -139,6 +147,11 @@ export function registerStageWorkspacesIpc(
       !hasSavedProjectSnapshot(input.projectId)
     )
       fail('FLOW_PROJECT_INACTIVE')
+    if(isRefreshAction(action)){
+      if(!isStageWorkspaceEnabled(db,input.projectId))fail('WORKSPACE_DISABLED')
+      if(!refresh)throw Error('WORKSPACE_DESKTOP_REQUIRED')
+      return refresh.dispatch(action,input,p,!!flags?.replay)
+    }
     if (isRevisionAction(action)) {
       if (!isStageWorkspaceEnabled(db, input.projectId)) fail('WORKSPACE_DISABLED')
       if (!revision) throw Error('WORKSPACE_DESKTOP_REQUIRED')
@@ -250,10 +263,10 @@ export function registerStageWorkspacesIpc(
     return StageOutputs[action].parse(result)
   }
   const dispatch: StageTransportPort = async (action, raw, p, flags) => {
-    const adoption = isRevisionAction(action),
+    const refreshing=isRefreshAction(action),adoption = isRevisionAction(action),
       history = action === 'listRevisionHistory' || action === 'cloneRevisionHistory',
       startedAt = performance.now()
-    if (!adoption && action !== 'requestAccess' && action !== 'revokeAccess')
+    if (!refreshing && !adoption && action !== 'requestAccess' && action !== 'revokeAccess')
       return invoke(action, raw, p, flags)
     const context = {
       traceId: randomUUID().replaceAll('-', ''),
@@ -262,15 +275,15 @@ export function registerStageWorkspacesIpc(
     const log = (phase: 'started' | 'completed' | 'failed', code?: string): void => {
       try {
         emitDomainEvent(
-          (history
+          (refreshing?'workspace.selective_refresh.':history
             ? 'workspace.revision_history.'
             : adoption
               ? 'workspace.adoption.'
               : 'workspace.access.') + phase,
-          history ? '历史正式稿' : adoption ? '采用试稿' : '外部试稿权限',
+          refreshing?'选择性刷新':history ? '历史正式稿' : adoption ? '采用试稿' : '外部试稿权限',
           {
             context,
-            attributes: adoption
+            attributes: refreshing||adoption
               ? {
                   operation: action,
                   source: p.source,
@@ -311,9 +324,9 @@ export function registerStageWorkspacesIpc(
       IPC.flowStage[action],
       async (event, raw: unknown): Promise<IpcEnvelope<unknown>> => {
         try {
-          if (!isSender(window(), event)) fail('WORKSPACE_FORBIDDEN')
+          if (!isTrustedFlowBusinessSender(window(), event)) fail('WORKSPACE_FORBIDDEN')
           const data = await dispatch(action, raw, { source: 'desktop', id: 'local-owner' })
-          if (!isSender(window(), event)) fail('WORKSPACE_FORBIDDEN')
+          if (!isTrustedFlowBusinessSender(window(), event)) fail('WORKSPACE_FORBIDDEN')
           return { ok: true, data }
         } catch (error) {
           const code = workspaceFailure(

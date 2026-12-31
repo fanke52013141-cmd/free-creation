@@ -6,12 +6,17 @@ import type Database from 'better-sqlite3'
 import type { ServerResponse } from 'node:http'
 import { StageRevisionHost } from '../src/main/agent-flow/stage-revision-host'
 import { StageWorkspaceHost,stageWorkspaceFlagKey } from '../src/main/agent-flow/stage-workspace-host'
+import { WorkspaceTransportAccess } from '../src/main/agent-flow/workspace-transport-access'
+import { FlowCollaborationStore } from '../src/main/agent-flow/collaboration-store'
 import { FlowTaskStore,agentThread } from '../src/main/agent-flow/task-store'
 import type { StageRevisionConfirmation } from '../src/main/agent-flow/stage-revision-host'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { verifyD4EntryAdoption } from './helpers/flow-revision-entry-evidence'
 import { verifyD4HistoryEntries } from './helpers/flow-revision-history-entry-evidence'
 import { materializePelican } from './helpers/pelican-qa-materialize'
+import { projectSemanticRevision } from '../src/main/agent-flow/command-intent'
 import { graphCanvasVersion } from '../src/main/agent-flow/graph-canvas-version'
 import { AgentSdkModel } from '../src/main/agent-flow/runtime-model'
 import { createScopedAgentFetchTransport } from '../src/main/agent-flow/scoped-model-input'
@@ -31,12 +36,26 @@ import { pelicanGraph, QA_CARD } from './harness/agent-flow/stage-workspace/peli
 import { FlowGraphSchema,validateFlowGraph } from '../src/shared/agent-flow/flow-graph'
 
 const state = vi.hoisted(() => ({ db: null as Database.Database | null, root: '' }))
+function fixtureDb(): Database.Database {
+  if (!state.db) throw Error('fixture not mounted')
+  return state.db
+}
 vi.mock('../src/main/store/db', async (original) => ({
   ...(await original<typeof import('../src/main/store/db')>()),
   getDataDir: () => state.root,
-  getDb: () => {
-    if (!state.db) throw Error('fixture not mounted')
-    return state.db
+  getDb: fixtureDb,
+  // db.ts's exported settings helpers close over its module-private getDb.
+  // Keep settings and operation receipts on the same real temporary SQLite,
+  // not a second app.db/WAL handle invisible to the fixture's teardown.
+  getSetting: (key: string): string | null => {
+    const row = fixtureDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+      { value: string } | undefined
+    return row?.value ?? null
+  },
+  setSetting: (key: string, value: string): void => {
+    fixtureDb().prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(key, value)
   }
 }))
 beforeEach(useNodeFetchAbortSignals)
@@ -67,7 +86,7 @@ function emitReply(res: ServerResponse, data: unknown, i: number) {
       'data: [DONE]\n\n'
   )
 }
-it.each(['A','afterA','afterB','afterProjection','race','history','current_gate','json_contract'] as const)('D4 synthetic real SQLite/SDK role revision and %s', async (cut) => {
+it.each(['A','afterA','afterB','afterProjection','race','history','current_gate','json_contract','withdrawal'] as const)('D4 synthetic real SQLite/SDK role revision and %s', async (cut) => {
   const sent: { key: string; raw: string }[] = [],
     boards: string[] = [],
     reachErrors: string[] = []
@@ -419,6 +438,131 @@ it.each(['A','afterA','afterB','afterProjection','race','history','current_gate'
   const original=structuredClone(run.stageDeliveries),calls=f.observed.length,requests=sent.length,boardCount=boards.length
   const verifyNoNewCalls=()=>{expect(f.observed.length).toBe(f.directory===initialDirectory?calls:0);expect(sent.length).toBe(requests);expect(boards.length).toBe(boardCount);expect(mediaSubmissions).toBe(0)}
   const initialDirectory=f.directory
+  if(cut==='withdrawal'){
+    // Synthetic consent port only; use the real branch-bound WindowLifetime grant manager,
+    // not an always-allowed desktop principal for external access.
+    const actor={source:'mcp' as const,id:'withdrawal-actor'}
+    let activeWindow:object|null={}
+    const grants=new WorkspaceTransportAccess(()=>activeWindow)
+    const realWorkspace=()=>new StageWorkspaceHost(f.db,{readProject:reader,isActive:()=>true,
+      authorize:(p,b,_action,branchId)=>grants.rights(p,b,branchId)})
+    workspace=realWorkspace();svc=makeHost()
+    const binding=workspace.resolve(query,principal,'save',branch.branchId,true).binding
+    await grants.request(actor,binding,branch.branchId,'edit','withdraw-qa-authority',false,
+      async()=>true,()=>true)
+    const intent={projectId,revisionId:'d4-withdrawal'}
+    const prior=structuredClone(f.coordinator.store.latest(projectId,f.root)!)
+    const owners=()=>Object.fromEntries(prior.scopeIds.map(id=>[id,f.coordinator.store.owner(projectId,id)??null]))
+    const originalOwners=owners()
+    const counts=()=>({
+      commands:f.db.prepare('SELECT count(*) FROM flow_commands WHERE project_id=?').pluck().get(projectId),
+      decisions:f.db.prepare('SELECT count(*) FROM flow_agent_collaboration').pluck().get()
+    })
+    // A direct outside command cannot reuse a scoped private board input; preserve
+    // the exact original refusal. Use only the lawful physical public input below.
+    const scopedBoard=actualBoard[0].grant.command
+    expect(()=>f.ledger.prepare({schemaVersion:1,kind:'node.execute',commandId:'e15-forbidden-board',projectId,taskId:'e15-forbidden-task',agentNodeId:scopedBoard.agentNodeId,targetNodeId:scopedBoard.targetNodeId,contractVersion:scopedBoard.contractVersion,expectedSemanticRevision:projectSemanticRevision(f.file()),inputs:scopedBoard.inputs,traceId:scopedBoard.traceId,spanId:scopedBoard.spanId},'external')).toThrow('FLOW_INPUT_SOURCE_MISMATCH')
+    // The legal public script→role-tool physical edge has an independent external taskId.
+    // Never dispatch it. Actual pending/unknown must both block adoption until reconciled.
+    const previousBoard=f.observed.find(x=>x.grant.command.targetNodeId===shapeId('role-tool'))!.grant.command
+    const independent={schemaVersion:1 as const,kind:'node.execute' as const,commandId:'e15-unsettled-external',
+      projectId,taskId:'e15-independent-task',agentNodeId:previousBoard.agentNodeId,targetNodeId:previousBoard.targetNodeId,
+      contractVersion:previousBoard.contractVersion,expectedSemanticRevision:projectSemanticRevision(f.file()),
+      inputs:[{targetPortId:'in-value',assets:[deliveries.get('script')!]}],traceId:previousBoard.traceId,spanId:previousBoard.spanId}
+    expect(prior.scopeIds).toContain(independent.targetNodeId)
+    const prep=f.ledger.prepare(independent,'external')
+    expect(prep.state).toBe('ready')
+    if(prep.state!=='ready')throw Error('E15_EXTERNAL_COMMAND_NOT_PREPARED')
+    expect(()=>f.coordinator.assertRevisionCommandsKnown(prior)).toThrow('FLOW_COMMAND_OUTCOME_UNKNOWN')
+    // Read-only narrowed guard control: a scope which does not contain this
+    // independently prepared target must not be refused merely by projectId.
+    // Not a claim that this synthetic variant is an independently executable graph.
+    expect(()=>f.coordinator.assertRevisionCommandsKnown({...prior,scopeIds:prior.scopeIds.filter(id=>id!==independent.targetNodeId)})).not.toThrow()
+    expect(f.ledger.unknown({projectId,commandId:independent.commandId,leaseId:prep.grant.leaseId}).state).toBe('unknown')
+    expect(()=>f.coordinator.assertRevisionCommandsKnown(prior)).toThrow('FLOW_COMMAND_OUTCOME_UNKNOWN')
+    expect(f.ledger.abandonExternal({projectId,commandId:independent.commandId}).state).toBe('skipped')
+    expect(()=>f.coordinator.assertRevisionCommandsKnown(prior)).not.toThrow()
+    const originalCounts=counts()
+    expect(svc.preview({...req,operationId:intent.revisionId},actor)).toMatchObject({state:'previewed'})
+    expect(await svc.apply(intent,actor)).toMatchObject({state:'decision_saved'})
+    const ticket=()=>JSON.parse((f.db.prepare('SELECT body_json FROM flow_stage_revisions WHERE project_id=? AND revision_id=?').get(projectId,intent.revisionId) as {body_json:string}).body_json)
+    const newTaskId=ticket().newTaskId as string,newRef=ticket().newRef
+    const thread=agentThread({projectId,agentNodeId:query.nodeId,taskId:newTaskId})
+    const afterA=counts(),decision=new FlowCollaborationStore(f.db).read(thread)
+    expect(afterA.commands).toBe(originalCounts.commands)
+    expect(decision.filter(e=>e.humanDecision?.action==='edit')).toHaveLength(1)
+    expect(owners()).toEqual(Object.fromEntries(prior.scopeIds.map(id=>[id,prior.taskId])))
+    const nativeConfirmCount=confirmed
+    expect(await svc.apply(intent,actor)).toMatchObject({state:'decision_saved'})
+    expect(confirmed).toBe(nativeConfirmCount)
+    expect(()=>svc.cancel(intent,actor)).toThrow('FLOW_STAGE_REVISION_CANCEL_UNAVAILABLE')
+    grants.revoke(principal,binding,branch.branchId);activeWindow=null
+    await expect(svc.recover(intent,actor)).rejects.toThrow('WORKSPACE_FORBIDDEN')
+    await expect(svc.recover(intent,principal)).rejects.toThrow('WORKSPACE_FORBIDDEN')
+    expect(()=>f.assets.read(projectId,newRef.versionId)).toThrow()
+    expect(f.coordinator.store.latest(projectId,f.root)!.stageDeliveries).toEqual(original)
+
+    // Fault injection on an actual previously settled command from this very run.
+    // The real unknown/pending guard must refuse a withdrawal without changing anything;
+    // no fake provider completion, no new network request. Reinstall the exact original
+    // settled row state to represent the fixture's subsequent verified reconciliation.
+    const row=f.db.prepare("SELECT command_id,state FROM flow_commands WHERE project_id=? AND state='committed' AND task_id IN ("+prior.children.map(()=>'?').join(',')+") LIMIT 1").get(projectId,...prior.children.map(c=>c.taskId)) as {command_id:string,state:string}|undefined
+    expect(row).toBeDefined()
+    const inject=f.db.prepare('UPDATE flow_commands SET state=? WHERE project_id=? AND command_id=?')
+    for(const state of ['pending','unknown']){
+      expect(inject.run(state,projectId,row!.command_id).changes).toBe(1)
+      expect(()=>svc.cancel(intent,principal)).toThrow('FLOW_COMMAND_OUTCOME_UNKNOWN')
+      expect(ticket().phase).toBe('decision_saved')
+      expect(f.coordinator.store.latest(projectId,f.root)!.stageRevision?.newTaskId).toBe(newTaskId)
+      expect(owners()).toEqual(Object.fromEntries(prior.scopeIds.map(id=>[id,prior.taskId])))
+      expect(counts()).toEqual(afterA)
+    }
+    expect(inject.run(row!.state,projectId,row!.command_id).changes).toBe(1)
+
+    // Trusted desktop may withdraw the old external actor's unrecoverable decision.
+    // It must never acquire the revoked actor's publication authority.
+    const cancelled=svc.cancel(intent,principal)
+    expect(cancelled).toMatchObject({state:'withdrawn'})
+    expect(()=>f.assets.read(projectId,newRef.versionId)).toThrow()
+    const restored=f.coordinator.store.latest(projectId,f.root)!
+    expect(restored.state).toBe(prior.state)
+    expect(restored.children).toEqual(prior.children)
+    expect(restored.stageDeliveries).toEqual(prior.stageDeliveries)
+    expect(restored.outputs).toEqual(prior.outputs)
+    expect(restored.stageRevision).toBeUndefined()
+    expect(restored.waitRevision).toBeGreaterThan(prior.waitRevision)
+    expect(owners()).toEqual(originalOwners)
+    expect(new FlowTaskStore(f.db).read(thread)).toMatchObject({state:'cancelled',code:'STAGE_REVISION_WITHDRAWN'})
+    expect(new FlowCollaborationStore(f.db).read(thread)).toEqual(decision)
+    expect(counts()).toEqual(afterA)
+    expect(f.host.inspect({projectId,nodeId:query.nodeId})?.taskId).toBe(ticket().oldTaskId)
+    expect(f.host.collaboration({projectId,nodeId:query.nodeId})?.task.taskId).toBe(ticket().oldTaskId)
+    expect(f.assets.read(projectId,req.baseVersionId).value).toEqual({kind:'text',text:QA_CARD.proposal.role})
+
+    // New host and database connection after true disk reopen: the external grant
+    // cannot magically revive; the same trusted withdrawal returns only its receipt.
+    const directory=f.closeForRestart()
+    f=await mount(graph,{...opts,buildPersistedProject:undefined,resumeDirectory:directory})
+    state.db=f.db;state.root=f.directory;workspace=realWorkspace();svc=makeHost()
+    expect(svc.inspect(intent,principal)).toEqual(cancelled)
+    expect(svc.cancel(intent,principal)).toEqual(cancelled)
+    await expect(svc.recover(intent,principal)).rejects.toThrow('WORKSPACE_FORBIDDEN')
+    expect(()=>svc.cancel(intent,actor)).toThrow('WORKSPACE_FORBIDDEN')
+    expect(f.host.inspect({projectId,nodeId:query.nodeId})?.taskId).toBe(ticket().oldTaskId)
+    expect(f.host.collaboration({projectId,nodeId:query.nodeId})?.task.taskId).toBe(ticket().oldTaskId)
+    expect(new FlowCollaborationStore(f.db).read(thread)).toEqual(decision)
+    expect(f.coordinator.store.latest(projectId,f.root)!.stageDeliveries).toEqual(original)
+    expect(owners()).toEqual(originalOwners)
+    expect(counts()).toEqual(afterA)
+    const old=workspace.get({...query,branchId:branch.branchId},principal)
+    expect(old.draft).toBe('第二版角色：银色月亮')
+    const next=workspace.fork({...query,branchId:old.branchId,expectedRevision:old.revision,forkSeq:0,operationId:'withdraw-fork'},principal)
+    expect(next.branchId).not.toBe(old.branchId)
+    expect(workspace.get({...query,branchId:next.branchId},principal)).toMatchObject({branchId:next.branchId,draft:''})
+    expect(f.assets.read(projectId,req.baseVersionId).value).toEqual({kind:'text',text:QA_CARD.proposal.role})
+    expect(confirmed).toBe(nativeConfirmCount)
+    expect(f.observed).toHaveLength(0);expect(sent).toHaveLength(requests);expect(boards).toHaveLength(boardCount);expect(mediaSubmissions).toBe(0);return
+  }
   if(cut==='history')await verifyD4EntryAdoption({
     directory:f.directory,db:f.db,coordinator:f.coordinator,readProject:reader,
     request:req,expectedBefore:QA_CARD.proposal.role,expectedAfter:'第二版角色：银色月亮'
@@ -473,6 +617,13 @@ it.each(['A','afterA','afterB','afterProjection','race','history','current_gate'
     expect(restored.state).toBe('projected');expect(restored.versionId).not.toBe(req.baseVersionId);expect(restored.versionId).not.toBe(newVersion)
     expect(f.assets.read(projectId,restored.versionId!).value).toEqual({kind:'text',text:QA_CARD.proposal.role})
     expect(f.assets.read(projectId,newVersion).value).toEqual({kind:'text',text:'第二版角色：银色月亮'})
+    // Both real LocalAccessService instances used this database. Do not leak
+    // the generated key into assertion messages; no sidecar is allowed.
+    expect(f.db.prepare(
+      'SELECT count(*) FROM settings WHERE key IN (?, ?) AND length(value) > 0'
+    ).pluck().get('local-agent-data-store-id', 'local-agent-intent-key')).toBe(2)
+    for (const name of ['app.db', 'app.db-wal', 'app.db-shm'])
+      expect(existsSync(join(f.directory, name))).toBe(false)
     verifyNoNewCalls();return
   }
   // Close the real SQLite and remount a fresh host/editor from the persisted snapshot.

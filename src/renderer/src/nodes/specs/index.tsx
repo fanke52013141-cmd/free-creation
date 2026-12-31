@@ -161,9 +161,10 @@ function speechStaticPorts(): {
   const minimax = speechPorts('minimax')
   const volc = speechPorts('volc')
   const indextts = speechPorts('indextts')
+  const qianwen = speechPorts('qianwen')
   return {
-    in: mergeById(mergeById(minimax.in, volc.in), indextts.in),
-    out: mergeById(mergeById(minimax.out, volc.out), indextts.out)
+    in: mergeById(mergeById(mergeById(minimax.in, volc.in), indextts.in), qianwen.in),
+    out: mergeById(mergeById(mergeById(minimax.out, volc.out), indextts.out), qianwen.out)
   }
 }
 
@@ -689,12 +690,12 @@ export function registerBaseNodeTypes(): void {
     icon: 'voice-clone',
     color: NODE_ACCENTS.tts,
     defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
-    description: '根据参考语音登记可复用音色 ID，连接语音合成节点使用。',
+    description: '在 MiniMax 或千问登记参考语音的音色 ID，供语音合成复用。',
     category: 'audio',
     ports: {
       in: [input('in-audio', '参考语音', 'audio', '上游参考音频；也可在节点内上传。')],
       out: [
-        output('out-json', '音色档案', 'json', 'MiniMax 复刻登记出的可复用 voice_id。', {
+        output('out-json', '音色档案', 'json', '复刻出的可复用音色档案（MiniMax 或千问 voice_id；千问附目标模型与连接归属）。', {
           required: true,
           schema: VOICE_PROFILE
         })
@@ -727,7 +728,7 @@ export function registerBaseNodeTypes(): void {
           '设计出的 voice_id 与来源，可直接连接语音合成节点的音色档案输入。',
           { schema: VOICE_PROFILE }
         ),
-        output('out-audio', '试听音频', 'audio', '服务端返回的 hex 试听音频解码落盘后的资产。')
+        output('out-audio', '试听音频', 'audio', '音色设计返回的试听音频解码落盘后的资产（MiniMax hex / 千问 Base64）。')
       ]
     },
     projectOutputs: projectVoiceDesignOutputs,
