@@ -126,7 +126,7 @@ async function versionCases(change){
       // The physical helper still requires 4 stable frames within 2 seconds,
       // revalidates after hover, and performs ONE ordinary right-click.
       const target=id===bare?'bare':id===wired?'wired':null;assert(target)
-      await physicalContextClick(page,card,proof=>persist({event:rehydratedPhysical?'rehydrated-context-pointer-proof':'ordinary-context-pointer-proof',variant:change,target,proof}))
+      await physicalContextClick(page,card,proof=>persist({event:rehydratedPhysical?'rehydrated-context-pointer-proof':'ordinary-context-pointer-proof',variant:change,target,proof}),diagnostic=>persist({event:'context-stability-diagnostic',variant:change,target,rehydrated:rehydratedPhysical,diagnostic}))
     }
     finally{persist({event:'native-pointer-samples',variant:change,samples})}
     const menu=page.locator('.node-context-menu button:has-text("升级节点流")');await menu.waitFor({state:'visible'});await menu.click()
