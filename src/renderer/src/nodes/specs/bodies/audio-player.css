@@ -23,13 +23,20 @@
   min-height: 0;
 }
 
-.node-card.type-audio .node-body-content > .audio-asset-player {
+/* 底栏在滚动区外。用可收缩的留白抵消底栏与顶部内边距之差，
+ * 空间不足时先收起留白，播放器和历史记录仍能从顶部滚动查看。 */
+.node-card.type-audio .node-body-content:has(> .audio-asset-player)::before {
+  content: '';
+  flex: 0 1 calc(var(--node-standard-action-height) - var(--node-standard-padding));
+}
+
+.node-card.type-audio .node-standard-shell .node-body-content > .audio-asset-player {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 10px;
-  /* 拉伸到滚动区可用高度，让播放面板向下延伸，消除与底部「替换」按钮之间的空隙。 */
-  min-height: 0;
+  height: auto;
+  margin-block: auto;
   padding: 0;
   border: 0;
   border-radius: 0;
