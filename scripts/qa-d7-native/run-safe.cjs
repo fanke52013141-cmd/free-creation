@@ -1,0 +1,77 @@
+'use strict'
+// Hosted Windows, exact isolated synthetic QA; publish only fixed counters and SHA-256.
+const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),crypto=require('node:crypto'),assert=require('node:assert/strict')
+const sha=b=>crypto.createHash('sha256').update(b).digest('hex')
+const exactJournal='a genuine unfinished batch journal appearing after the method selection refuses admission without reconciling either primary or backup'
+const filteredJournalNames=['starts two independent pinned runs on same saved graph, historical replay never rebuilds or dispatches again','holds a real SQLite writer reservation from final build pin check through scope creation and releases it before dispatch','a published project-version change after initial method selection rejects the start without reconciling, ledger or scope writes','feature-off blocks new method starts/replays without hiding history or disabling the ordinary legacy coordinator start']
+const nativeIds=['CLI and MCP exported the same source version','cli target rebind, one preview on replay, cancel','mcp target rebind, one preview on replay, cancel','GUI rebound target fields and cancelled through real controls','Disabled project did not expose UI or accept CLI/MCP preview','Reopened actual SQLite after process exit']
+const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
+function projectJournal(raw,root){
+ const v=JSON.parse(raw);assert.equal(v.success,true);assert.equal(v.numPassedTests,1);assert.equal(v.numTotalTests,5);assert.equal(v.numFailedTests,0);assert.equal(v.numPendingTests,4);assert.equal(v.numTodoTests,0)
+ assert.equal(v.testResults.length,1);const row=v.testResults[0];assert.equal(path.relative(root,row.name).split(path.sep).join('/'),'test/flow-method-start.test.ts')
+ assert.equal(row.status,'passed');const passed=row.assertionResults.filter(x=>x.status==='passed');assert.equal(passed.length,1);assert.equal(passed[0].title,exactJournal);assert.deepEqual(passed[0].failureMessages,[])
+ const filtered=row.assertionResults.filter(x=>x.status==='skipped');assert.equal(filtered.length,4);assert.deepEqual(filtered.map(x=>x.title).sort(),filteredJournalNames.slice().sort());for(const x of filtered)assert.deepEqual(x.failureMessages,[])
+ return {passed:1,failed:0,intentionallyFiltered:4,namedObservation:'real unfinished journal blocks before reconciliation or new task/command/request'}
+}
+function projectNative(raw,pin,head,builtHash){
+ const v=JSON.parse(raw)
+ assert.equal(v.kind,'D7-Windows-method-preview-L3');assert.deepEqual(v.product,{commit:pin.commit,tree:pin.tree,qaHead:head})
+ assert.equal(v.sourceBuiltOutput,builtHash);assert(hash(builtHash));assert.equal(v.arch,'x64')
+ assert.equal(v.testDirectoryScope,'new per-run synthetic fixture');assert.equal(v.humanApproval,'not performed');assert.equal(v.liveProvider,'not used');assert.equal(v.outcome,'passed');assert.equal(v.modelRequests,0);assert(!Object.hasOwn(v,'error'))
+ assert.deepEqual(v.checks.map(x=>x.id),nativeIds);const [e,c,m,g,off,disk]=v.checks.map(x=>x.evidence)
+ assert(hash(e.hash));assert.equal(e.slots,40)
+ for(const x of [c,m]){assert.equal(typeof x.id,'string');assert.equal(x.invalidBinding,'METHOD_TARGET_BINDING_UNAVAILABLE');assert.equal(x.nodes,10);assert.equal(x.sameOuterReplay,'discarded');assert.equal(x.freshOuterSameIntent,'discarded')}
+ assert.equal(g.slots,40);assert.equal(g.canvasNodes,0);assert.equal(typeof g.id,'string');assert.equal(new Set([c.id,m.id,g.id]).size,3)
+ assert.deepEqual(off,{guiVisible:false,cli:'WORKSPACE_DISABLED',mcp:'WORKSPACE_DISABLED',formerTargetReceipt:'FLOW_PROJECT_INACTIVE'})
+ const expect={targetPreviews:3,discarded:3,targetNewNodes:0,formalTargetDefinitions:0,duplicateNodeIds:0,commands:0,runs:0,modelRequests:0};assert.deepEqual(disk,expect);assert(hash(v.screenshotSha256))
+ // No random internal build IDs, native raw text, endpoint values, or filesystem details leave.
+ return {observations:6,portablePackageSha256:e.hash,slots:e.slots,distinctPreviewCount:3,invalidBinding:'METHOD_TARGET_BINDING_UNAVAILABLE',wireSameAndFreshReplaysDiscarded:2,featureDisabledRejected:2,disabledGuiHidden:true,formerScopeRejected:true,nativeGuiReal:true,...expect,screenshotSha256:v.screenshotSha256}
+}
+function verifyBuild(raw,pin,head){
+ const v=JSON.parse(raw);assert.equal(v.head,head);assert.equal(v.product,pin.commit);assert.equal(v.tree,pin.tree);assert(Object.keys(v.files).length>=3)
+ for(const k of ['out/main/index.js','out/main/local-agent.js','out/renderer/index.html'])assert(hash(v.files[k]))
+ assert(Object.values(v.files).every(hash));const nativePaths=['scripts/qa-d7-method-native.cjs','scripts/acceptance/agent-flow-method-native.cjs','scripts/acceptance/agent-flow-method-native-seed.ts'];assert.deepEqual(Object.keys(v.qaFiles).sort(),nativePaths.sort())
+ for(const k of nativePaths)assert.equal(v.qaFiles[k],pin.qaContentSha256[k])
+ return sha(Buffer.from(JSON.stringify(v.files)))
+}
+function main(){
+ const root=process.cwd(),pub=path.resolve(process.argv[2]),iso=path.resolve(process.argv[3]),git=(...a)=>cp.execFileSync('git',a,{cwd:root,encoding:'utf8'}).trim(),pin=JSON.parse(fs.readFileSync(path.join(__dirname,'product-pin.json'),'utf8')),head=process.env.GITHUB_SHA
+ assert.equal(pin.schema,1);assert.equal(Object.keys(pin.productBlobs).length,16);assert.equal(Object.keys(pin.qaContentSha256).length,6)
+ assert.equal(process.platform,'win32');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.CANVAS_V2_ISOLATED_RUNNING,'1');assert.equal(process.env.GITHUB_REF,'refs/heads/qa/d7-native-method-'+pin.commit);assert(!process.env.CANVAS_AGENT_USE_REAL_MODELS)
+ assert.equal(fs.realpathSync(process.env.CANVAS_DATA_DIR),fs.realpathSync(path.join(iso,'data')))
+ const qaPaths=['.github/workflows/qa-d7-native-method.yml','scripts/qa-d7-method-native.cjs','scripts/acceptance/agent-flow-method-native.cjs','scripts/acceptance/agent-flow-method-native-seed.ts','scripts/qa-d7-native/run-safe.cjs','scripts/qa-d7-native/product-pin.json','scripts/qa-d7-native/isolate.ps1']
+ function verify(){
+  assert.equal(git('rev-parse','HEAD'),head);assert.deepEqual(git('rev-list','--parents','-1','HEAD').split(/\s+/),[head,pin.commit]);assert.equal(git('rev-parse',pin.commit+'^{tree}'),pin.tree)
+  assert.equal(git('status','--porcelain','-uall'),'');assert.deepEqual(git('diff','--name-status',pin.commit,head).split('\n').sort(),qaPaths.map(x=>'A\t'+x).sort())
+  for(const [p,b] of Object.entries(pin.productBlobs))assert.equal(git('rev-parse','HEAD:'+p),b)
+  for(const [p,h] of Object.entries(pin.qaContentSha256))assert.equal(sha(fs.readFileSync(path.join(root,p))),h)
+ }
+ verify()
+ const isolation=JSON.parse(fs.readFileSync(path.join(pub,'isolation.json'),'utf8').replace(/^\uFEFF/,''));assert.equal(isolation.sha,head);assert.equal(isolation.status,'active')
+ const dir=fs.mkdtempSync(path.join(iso,'d7-private-'));const publicFile=path.join(pub,'d7-native-method.json');assert(!fs.existsSync(publicFile))
+ const record={schema:1,product:pin.commit,tree:pin.tree,qa:head,realProvider:false,fixtureOnly:true,humanApproval:'not-performed',installedPackage:false,status:'failed',checks:{}}
+ const write=()=>{const t=publicFile+'.tmp';fs.writeFileSync(t,JSON.stringify(record,null,2)+'\n',{flag:'wx'});fs.renameSync(t,publicFile)}
+ function run(gate,args,env,timeout){
+  const result=cp.spawnSync(process.execPath,args,{cwd:root,env:{...process.env,...env},encoding:'utf8',windowsHide:true,timeout,maxBuffer:64<<20})
+  const out=result.stdout||'',err=result.stderr||'';fs.writeFileSync(path.join(dir,gate+'.stdout'),out);fs.writeFileSync(path.join(dir,gate+'.stderr'),err)
+  record.checks[gate]={exit:Number.isSafeInteger(result.status)?result.status:null,stdoutSha256:sha(out),stderrSha256:sha(err),status:'failed'};write()
+  assert.equal(result.error,undefined);assert.equal(result.status,0);return record.checks[gate]
+ }
+ try {
+  const raw=path.join(dir,'journal.json')
+  const q=run('journal-negative',['scripts/run-vitest.cjs','run','--maxWorkers=1','--minWorkers=1','--reporter=json','--outputFile='+raw,'test/flow-method-start.test.ts','-t',exactJournal],{},180000)
+  const jr=fs.readFileSync(raw);Object.assign(q,{rawSha256:sha(jr),...projectJournal(jr,root),status:'passed'});verify();write()
+  const pointer=path.join(dir,'private-output-pointer')
+  const native=run('native-e2e',['scripts/qa-d7-method-native.cjs',pin.commit],{D7_EVIDENCE_PATH_FILE:pointer},900000)
+  const out=fs.realpathSync(fs.readFileSync(pointer,'utf8'));assert(path.relative(fs.realpathSync(iso),out)&&!path.relative(fs.realpathSync(iso),out).startsWith('..')&&!path.isAbsolute(path.relative(fs.realpathSync(iso),out)))
+  const buildRaw=fs.readFileSync(path.join(out,'D7-build-files.json'));const built=verifyBuild(buildRaw,pin,head)
+  const rr=fs.readFileSync(path.join(out,'D7-native-results.json'));const projected=projectNative(rr,pin,head,built)
+  const shot=fs.readFileSync(path.join(out,'D7-native-target-preview.png'));assert(shot.length>1024);assert.equal(shot.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.equal(shot.subarray(12,16).toString('ascii'),'IHDR');assert.equal(shot.subarray(shot.length-8,shot.length-4).toString('ascii'),'IEND');assert.equal(sha(shot),projected.screenshotSha256)
+  // Public artifact intentionally contains only SHA/dimensions, no image bytes.
+  Object.assign(native,{...projected,status:'passed',resultSha256:sha(rr),buildManifestSha256:sha(buildRaw),screenshotBytes:shot.length,screenshotDimensions:[shot.readUInt32BE(16),shot.readUInt32BE(20)]});verify();record.status='passed';write()
+ }catch{
+  record.errorCode='D7_JOURNAL_OR_NATIVE_ASSERTION_FAILED';write();process.exitCode=1
+ }
+}
+module.exports={projectJournal,projectNative,verifyBuild}
+if(require.main===module){try{main()}catch{console.error('D7 isolated source or privacy projection refused.');process.exitCode=1}}
