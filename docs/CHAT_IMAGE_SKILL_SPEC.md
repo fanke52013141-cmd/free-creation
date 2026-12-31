@@ -1,10 +1,10 @@
 # AI 对话生图规范
 
 > status: active
-> last-verified: 2026-12-16
-> baseline-commit: cd21796f
+> last-verified: 2026-12-31
+> baseline-commit: e5b31f8d
 > verification-evidence: [Pi 主进程回环用例](../test/pi-node-runtime.test.ts)、[对话执行器用例](../test/chat-image-skill.test.ts)、[输入边界用例](../test/pi-node-context.test.ts)
-> verification-scope: Electron 的 Node 模式、真实 Pi/AI SDK、本机 HTTP 合成 SSE 和模拟图片生成；不含真实付费供应商或安装包验收
+> verification-scope: Electron 的 Node 模式、真实 Pi/AI SDK、本机 HTTP 合成 SSE（3 个测试文件共 36 项通过） 和模拟图片生成；不含真实付费供应商或安装包验收
 
 
 ## 使用与默认值
