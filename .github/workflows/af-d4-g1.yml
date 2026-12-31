@@ -1,0 +1,103 @@
+name: D4 eight original tests (diagnostic only)
+on:
+  push:
+    branches: ['qa/af-d4-history2-*']
+permissions:
+  contents: read
+concurrency:
+  group: af-d4-${{ github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+jobs:
+  record:
+    if: github.repository == 'fanke52013141-cmd/free-creation' && github.event.deleted == false
+    runs-on: windows-2025
+    timeout-minutes: 240
+    steps:
+      - name: Preserve LF and long paths in both checkouts
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_EOL_SETUP_FAILED' }
+          git config --global core.longpaths true
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_PATH_SETUP_FAILED' }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Select parent product and prove new QA-only commit scope
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^qa/af-d4-(history2)-([a-f0-9]{40})$') { throw 'INVALID_BRANCH' }
+          $mode = $Matches[1]
+          $target = $Matches[2]
+          "AF_D4_MODE=$mode" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $qa = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $qa -cne $env:GITHUB_SHA) { throw 'CHECKOUT_IDENTITY' }
+          if ((git show -s --format=%P HEAD).Trim() -cne $target) { throw 'PRODUCT_NOT_SOLE_IMMEDIATE_PARENT' }
+          if ((git rev-parse ($target+'^{tree}')).Trim() -cne '544c87b749ac663df5d22233200743bb9f37f128') { throw 'UNREVIEWED_PRODUCT' }
+          if ((git rev-parse --is-shallow-repository).Trim() -cne 'false') { throw 'SHALLOW_PRODUCT' }
+          $wanted=@('.github/workflows/af-d4-g1.yml','qa/af-d4-g1/added-names.json','qa/af-d4-g1/isolated.ps1','qa/af-d4-g1/record.cjs','qa/af-d4-g1/history-diag.cjs','qa/af-d4-g1/history-reporter.cjs') | Sort-Object
+          $actual=@(git diff --name-only $target HEAD) | Sort-Object
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object $wanted $actual)) { throw 'UNEXPECTED_QA_PATH' }
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_LOCAL_EOL_SETUP_FAILED' }
+          git config --local core.longpaths true
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_LOCAL_PATH_SETUP_FAILED' }
+          $product=Join-Path $env:RUNNER_TEMP 'af-d4-product'
+          git -c core.autocrlf=false worktree add --detach $product $target
+          if ($LASTEXITCODE -ne 0) { throw 'PRODUCT_WORKTREE_FAILED' }
+          "AF_D4_G1_PRODUCT=$product" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Hold standalone secondary runtime for Windows isolation
+        shell: pwsh
+        run: |
+          $n=(Get-Command node.exe -ErrorAction Stop).Source
+          "CANVAS_V2_NODE24_PATH=$n" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Preflight original mapping, install locked dependencies
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:AF_D4_G1_PRODUCT
+          $mapping = Join-Path $env:RUNNER_TEMP 'af-d4-g1-mapping.json'
+          & node (Join-Path $env:GITHUB_WORKSPACE 'qa/af-d4-g1/record.cjs') mapping $mapping
+          if ($LASTEXITCODE -ne 0) { throw 'MAPPING_OR_SOURCE_LOCK_FAILED' }
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALL_FAILED' }
+          pnpm exec playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'BROWSER_INSTALL_FAILED' }
+      - name: Install verified synthetic media tools outside the isolated test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip=Join-Path $env:RUNNER_TEMP 'af-d4-g1-ffmpeg-7.1.1.zip'
+          $folder=Join-Path $env:RUNNER_TEMP 'af-d4-g1-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -cne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') { throw 'MEDIA_ARCHIVE_HASH' }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin=Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg','ffprobe') {
+            $log=& (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") { throw 'BAD_MEDIA_TOOLS' }
+          }
+          $bin | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Run exact D45 eight original tests under existing isolation
+        shell: pwsh
+        run: .\qa\af-d4-g1\isolated.ps1
+      - name: Keep allowlisted receipts or redacted diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: af-d4-${{ env.AF_D4_MODE }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/af-d4-g1-public-evidence/isolation.json
+            ${{ runner.temp }}/af-d4-g1-public-evidence/history-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 14
