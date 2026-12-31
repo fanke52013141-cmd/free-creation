@@ -1,0 +1,511 @@
+{
+  "afA": [
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-stage-transport-access.test.ts",
+      "isolated access lifecycle, not human acceptance never inherits a grant across principal, branch, source, project, window, or expired lease"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-stage-transport-access.test.ts",
+      "isolated access lifecycle, not human acceptance refuses late positive confirmation at the client decision deadline"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-stage-transport-service.test.ts",
+      "L2 actual typed desktop handler + authenticated LocalAccessService + disk; renderer and consent are fixture ports, not native/human requires authentic frame, active opt-in and stable external actor before access"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-stage-transport-service.test.ts",
+      "L2 actual typed desktop handler + authenticated LocalAccessService + disk; renderer and consent are fixture ports, not native/human serves the same saved draft through mixed entries; rejects unauthorized and stale replays, never leaks body in receipts"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP does not revoke or rename old operations"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP takes mutation identity from the operation envelope only"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/af-stage-workspace-pelican-build.test.ts",
+      "D0 pelican-01: actual validate → compile → propose → renderer apply/save → host confirm; reopen has 5 stages/3 private tools/9 wires"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/af-stage-workspace-pelican-initial.test.ts",
+      "D0 initial run: a human task, three explicitly scoped agents, one collaborative gate, three actual receipts, and a text-only all-join"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-context.test.ts",
+      "workspace context scope and receiver projects only model fields and ≤4 complete same-branch successful pairs chronologically; omits notes/forks"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-context.test.ts",
+      "workspace context scope and receiver rejects missing/misbound grants, modified fixed source, explicit unavailable pairs and implicit ancestors"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-discussion-host.test.ts",
+      "real SQLite branches + actual workspace SDK loopback, synthetic local consent only production factory keeps preparation binding private, refuses missing plan, revoked access and rebound graph without sends"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-discussion-host.test.ts",
+      "real SQLite branches + actual workspace SDK loopback, synthetic local consent only never inherits sending; approved branch A continues, fork B stays isolated, strict mode emits no automatic history"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-lifecycle.test.ts",
+      "D1 lifecycle and actual workspace main host feature is project-opt-in, strict DTO does not accept role/permissions, inactive or revoked is denied on every access"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-lifecycle.test.ts",
+      "D1 lifecycle and actual workspace main host project clone, portable zip + import omit private rows/grants; actual deletion drops originals without affecting neighbor"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-native-confirm.test.ts",
+      "native consent lifecycle (synthetic window, not human approval) times out and aborts the native dialog; a subsequent affirmative result cannot revive permission"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-native-confirm.test.ts",
+      "native consent lifecycle (synthetic window, not human approval) declines on navigation, hidden or replaced windows, invalid frame/URL, process crash and dismissal"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-store.test.ts",
+      "D1 stage workspace open without write, then save atomically, retry same key, reject stale/conflicting writes"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-store.test.ts",
+      "D1 stage workspace scopes identity to project and actual node; metadata-only reader never receives input/draft"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-ui.test.tsx",
+      "Agent Flow stage workspace UI receipts does not mark dirty text saved before the matching durable reply; a newer edit survives an older reply"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-ui.test.tsx",
+      "Agent Flow stage workspace UI receipts rejects close/navigation after a conflict and keeps both drafts; never retries without a choice"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-wire.test.ts",
+      "workspace discussion at final serialized provider boundary measures without network and sends only the exact provider envelope at N−1/N/N+1"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-workspace-wire.test.ts",
+      "workspace discussion at final serialized provider boundary charges the real GLM rewrite in the final UTF-8 envelope, not just the device draft"
+    ]
+  ],
+  "d4": [
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and A"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and afterA"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and afterB"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and afterProjection"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and race"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and history"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and current_gate"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/d45-private-adoption.test.ts",
+      "D4 synthetic real SQLite/SDK role revision and json_contract"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-revision-projection-cas.test.ts",
+      "D4 synchronous exact projection CAS updates only exact old, and idempotently acknowledges exact new"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-revision-projection-cas.test.ts",
+      "D4 synchronous exact projection CAS rejects an independent edit even if prior task/ref are unchanged"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-revision-projection-cas.test.ts",
+      "D4 synchronous exact projection CAS rejects forged new same-task same-ref output and unsuccessful node run"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport previewAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport previewAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport applyAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport applyAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport inspectAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport inspectAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport recoverAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport recoverAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport cancelAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "typed public adoption transport cancelAdoption has one explicit transport channel and exact no-approval input"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.list"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.list"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.clone"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.clone"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "replays preview only against live exact authorization; never stores draft material or silently confirms"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "replays preview only against live exact authorization; never stores draft material or silently confirms"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "keeps exact native fields, all downstream branches and the last JSON bytes; no second approval after denial or navigation"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "keeps exact native fields, all downstream branches and the last JSON bytes; no second approval after denial or navigation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "propagates named recoverable edit errors without serializing arbitrary source text"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "propagates named recoverable edit errors without serializing arbitrary source text"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "does not reset the real confirmation deadline on page 2; closing the owner cancels a late final click"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "does not reset the real confirmation deadline on page 2; closing the owner cancels a late final click"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "U11 native copy names a distinct effect and binds every reviewed source, including non-text and non-ASCII tails"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "U11 native copy names a distinct effect and binds every reviewed source, including non-text and non-ASCII tails"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "does not use a stale historical-copy receipt as grant to future branches or fresh authorization epochs"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "does not use a stale historical-copy receipt as grant to future branches or fresh authorization epochs"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "reads a terminal original receipt without rebinding its old draft to the successor"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-revision-transport.test.ts",
+      "reads a terminal original receipt without rebinding its old draft to the successor"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-ui.test.ts",
+      "D4 renderer only acts on matching typed ports/receipts D1 only and partial D4 are not adopt capability; history requires both distinct methods"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-ui.test.ts",
+      "D4 renderer only acts on matching typed ports/receipts wrong stage, original intent or unrecognized decision route is not success"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-ui.test.ts",
+      "D4 renderer only acts on matching typed ports/receipts keeps text literal and JSON types visible; two deliberate previews have different operation identity"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-ui.test.ts",
+      "D4 renderer only acts on matching typed ports/receipts a saved-but-conflicting projection is distinct from a draft conflict or an invalid draft"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.list as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.open as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.get as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.save as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.fork as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.archive as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.context as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.discuss as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.discussionScope as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.authorizeDiscussion as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.revokeDiscussion as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.requestAccess as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.revokeAccess as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.feature as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.previewAdoption as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.applyAdoption as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.inspectAdoption as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.recoverAdoption as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.cancelAdoption as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.listRevisionHistory as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.cloneRevisionHistory as an explicit strict operation"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP requires possible text cost, specific preview, and independent request consent"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "Stage workspace public transport registration on the same runtime registry as CLI and MCP defines an explicit IPC channel per action, not an arbitrary dispatcher"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-registry.test.ts",
+      "one SDK connection keeps its own authority; equal client names on two connections do not share grants"
+    ],
+    [
+      "AGENT_ACCESS_SPEC.md",
+      "test/flow-stage-transport-service.test.ts",
+      "actual three entry adapters decline adoption in a preparation-only project, with no formal writes or approvals"
+    ],
+    [
+      "AGENT_PARITY_SPEC.md",
+      "test/flow-stage-transport-service.test.ts",
+      "actual three entry adapters decline adoption in a preparation-only project, with no formal writes or approvals"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/agent-flow-assets.test.ts",
+      "D4 current output vs immutable history retained stale canvas has no live submission/preview/output while the exact historical receipt is readable"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/agent-flow-assets.test.ts",
+      "D4 current output vs immutable history a formally accepted version is fixed-readable before projection, but the canvas current view is blocked until ack"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/agent-flow-assets.test.ts",
+      "D4 current output vs immutable history D4 provisional ref visibility follows exact phase, existingGate=false"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/agent-flow-assets.test.ts",
+      "D4 current output vs immutable history D4 provisional ref visibility follows exact phase, existingGate=true"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/agent-flow-workbench-projection.test.ts",
+      "manual revision workbench binding keeps the prior official identity until B; a newer provisional task cannot appear as current"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/host-scoped-flow-stage.test.ts",
+      "scoped Agent output binds logical port to exact original physical version refuses retained historical source on an otherwise valid scoped edge before resolving it"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-saved-authority.test.ts",
+      "D4 authoritative saved projection accepts exact main file with committed matching SQLite version after reopen"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-saved-authority.test.ts",
+      "D4 authoritative saved projection does not acknowledge an exact projected backup when primary is invalid or missing"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-saved-authority.test.ts",
+      "D4 authoritative saved projection rejects exact primary whose SQLite graph version has not committed"
+    ],
+    [
+      "docs/AGENT_FLOW_SPEC.md",
+      "test/flow-stage-revision-saved-authority.test.ts",
+      "D4 authoritative saved projection rejects a pending batch journal and an active project writer even if bytes match"
+    ]
+  ]
+}
