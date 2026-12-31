@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "commit": "75ef7c93f244157c2255643efa57aa126d451a86",
+  "tree": "61dd3f79595fe3208662f081437b9319660e0167",
+  "blobs": {
+    "scripts/qa-d6-smoke.cjs": "ce437897e5ec50cfe8c622df42304caf3d0032d6",
+    "scripts/acceptance/agent-flow-plan-host.ts": "07ffeace70309dc82bdd12fc642993ccf4fc607b",
+    "scripts/acceptance/agent-flow-plan-wire.ts": "39528c8221527ab52f0add6337440dba07e39f87",
+    "scripts/acceptance/agent-flow-plan-native.cjs": "2ff1c5dbff04bb5e0434aba98376c1ce71931629",
+    "scripts/acceptance/agent-flow-plan-seed.ts": "bbc9e72ea74fa26916c9059ed6580a5fc770f2c2",
+    "scripts/acceptance/agent-flow-plan-renderer-cas.cjs": "b51c8aff78e704c02a61312cb5c1bd850c980101",
+    "scripts/foundation-v2/windows-ci.ps1": "51a0ac0d9a4ea54de1c188ff235c38bdca8bbd20",
+    ".github/workflows/foundation-v2-windows.yml": "646a49b11fa7be865c3cd9b5184c5643e9d790ab",
+    "pnpm-lock.yaml": "debda60a33e3639ce2ee8bbe9c36aaf8ecfc3379"
+  }
+}
