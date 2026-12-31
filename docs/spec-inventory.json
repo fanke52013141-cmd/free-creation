@@ -426,7 +426,7 @@
         "Desktop 三个新增 IPC 用例使用受控替身和真实临时文件，不是外部接口的真实三入口或安装包验收。",
         "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "AGENT_PARITY_SPEC.md": {
       "implementation": "partial",
@@ -681,7 +681,7 @@
         "新增 G05 是完整 Git 与真实浅边界的工具级拒绝诊断，不证明 GUI/CLI/MCP 业务验收。",
         "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "NODE_CONTRACT_SPEC.md": {
       "implementation": "partial",
@@ -810,7 +810,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "N/O/I 全量逐端口和外部三入口未验证。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/AGENT_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -983,7 +983,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真人决定与 E4/E6/E7 全路径仍开放。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -1381,7 +1381,7 @@
         "E2/E5 三入口、历史版本差异与重开仍需逐行核验。",
         "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_UI_STANDARD.md": {
       "implementation": "partial",
@@ -1424,7 +1424,7 @@
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "轨道静音/删除的实际 24×24px 命中区与 8px 间距、P 图原图/结果的真实显示须分别执行 test-browser-peripheral-audit 与 test-browser-node-visual-system；不把域模型或 CSS 单元测试记作真实桌面通过。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/PI_AGENT_NODE_SPEC.md": {
       "implementation": "partial",
@@ -1469,7 +1469,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实付费测试禁止，使用本地替身。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/UI_MODAL_STANDARD.md": {
       "implementation": "partial",
@@ -1496,7 +1496,7 @@
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "P 图首笔坐标及配置区滚动不推动图像由 test-browser-node-editing 与 test-browser-image-edit-workbench 独立测量，不能由本单元收据替代。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "LOGGING_SPEC.md": {
       "implementation": "partial",
@@ -1550,7 +1550,7 @@
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "Desktop 批量导出回归仅观察真实文件复制、入口校验/取消，不宣称事件脱敏已测；日志事件的实际字段需额外证据。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
       "implementation": "partial",
@@ -1586,7 +1586,7 @@
       "gaps": [
         "配置/兼容性测试不代表模型推理、真实样片视频/音轨、GPU 性能、真人画质评审或原生桌面节点验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/UI_DESIGN_GUIDE.md": {
       "implementation": "partial",
@@ -1606,7 +1606,7 @@
       "gaps": [
         "单元测试验证隐藏滚动条入口和 overflow 规则；Windows真实界面与全部设计规范须另行验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/DREAMINA_CLI_PARAMETERS.md": {
       "implementation": "partial",
@@ -1655,7 +1655,7 @@
         "未调官方发布入口或实际命令二进制、真实账号、供应商队列、价格和产物；历史官方目录版本不升级。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/GENERATION_LOADING.md": {
       "implementation": "partial",
@@ -1688,7 +1688,7 @@
         "星场 600ms 绘制、各界面挂载缩放、页面隐藏暂停与 reduced-motion 必须浏览器真实采样；本单元层不证明这些交互或实时性能。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/IMAGE_GENERATION_PROGRESS_PLAN.md": {
       "implementation": "partial",
@@ -1741,7 +1741,7 @@
         "只验证受控合成响应与测试 SQLite，不证明真实账号、供应商时延、所有模型计费或界面每帧。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_CANVAS_PRESENTATION_SPEC.md": {
       "implementation": "partial",
@@ -1800,7 +1800,7 @@
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "新增四条仅证明挂载真实布局 hook 后的选择/避让/恢复约束；真实标题、浮动删除命中和相机完成移位在 scripts/test-browser-canvas-reachability.cjs 独立验证，并非本单元收据。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_COLOR_SPEC.md": {
       "implementation": "partial",
@@ -1821,7 +1821,7 @@
         "未重新逐档视口测实际颜色与状态、可辨识性、对比和各种视觉材质。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_COMPLIANCE_MATRIX.md": {
       "implementation": "partial",
@@ -1854,7 +1854,7 @@
         "表解析与注册契约不证明每节点正常和异常运行、真实安装或所有供应商。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_OVERVIEW_PANEL_STANDARD.md": {
       "implementation": "partial",
@@ -1883,7 +1883,7 @@
         "未实测网格宽高、字体、视觉、各窗口宽度、滚到末端和真实指针关闭；来源是当前源码与单元。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/NODE_REFERENCE_SPEC.md": {
       "implementation": "partial",
@@ -1933,7 +1933,7 @@
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/STORYBOARD_TABLE_STANDARD.md": {
       "implementation": "partial",
@@ -1970,7 +1970,7 @@
         "未实测实际表格拖动、换行、最后单元格键盘焦点、双向滚动、恢复自动后原生保存重开。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/UI_DARK_COLOR_STANDARD.md": {
       "implementation": "partial",
@@ -1991,7 +1991,7 @@
         "未逐组件实测整套颜色 token、视觉对比度、资源详情、浮窗、禁用和错误态，不能称全站视觉验收。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/UI_ICON_SYSTEM.md": {
       "implementation": "partial",
@@ -2020,7 +2020,7 @@
         "未实测图标具体几何、像素对齐、不同背景/状态的视觉辨识及主题对比。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/VIDU_CLI_PARAMETERS.md": {
       "implementation": "partial",
@@ -2061,7 +2061,7 @@
         "未调官方发布入口或真实 Vidu 管线及当前账号、费用、队列、原生 CLI 实测；不升级历史 v0.2.47 官方版本事实。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     },
     "docs/local-agent-access/65-AGENT-PARITY-IRON-RULE.md": {
       "implementation": "partial",
@@ -2099,7 +2099,79 @@
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
+    },
+    "docs/CHAT_IMAGE_SKILL_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 默认1K，支持模型可选择2K与4K，均保持最低质量策略"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 显式生图携带当前会话的文本历史与摘要，不混入其他会话"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 历史过长时优先保留近期内容和本次要求，限制请求长度"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 没有摘要的新会话不会复用顶层遗留摘要"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 本次生图要求超出长度限制时不提交付费请求"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 显式生图无需文本模型，调用一次并保存真实图片附件"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 4K只影响分辨率；失败不自动重发"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 禁用技能与运行前取消不产生收费调用"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 图片成功后发生本地取消仍保留已完成附件"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 保存恢复、重生成及项目导入精确重映射图片引用"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 自动工具附件到达后即保存，后续流失败不会抹掉图片"
+        },
+        {
+          "path": "test/pi-node-context.test.ts",
+          "name": "AI 对话 · 按当前会话、显式端口最小化传输 只读 in-text，按来源与内容指纹去重，剥离旧格式重复上游和内部元数据"
+        },
+        {
+          "path": "test/pi-node-context.test.ts",
+          "name": "AI 对话 · 按当前会话、显式端口最小化传输 旧纯端口历史仅在正文完全相同且仍有授权输入时复用；不改原文或新用户输入"
+        },
+        {
+          "path": "test/pi-node-context.test.ts",
+          "name": "AI 对话 · 按当前会话、显式端口最小化传输 真实执行器 5 轮只发送 1 份万字上游，保留用户原话、模型默认和重新生成的引用约束"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport preserves a single generated image when the model requests the tool twice in the same turn"
+        }
+      ],
+      "gaps": [
+        "未覆盖真实付费供应商、桌面交互与安装包验收。"
+      ],
+      "receipt": "docs/spec-evidence/add1450cbf70-20261231093203918/receipt.json"
     }
   },
   "migrations": {}
