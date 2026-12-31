@@ -25,7 +25,7 @@ export const StructuredFlowPlan = z
   })
   .strict()
 export type StructuredFlowPlan = z.infer<typeof StructuredFlowPlan>
-export function structuredPlanIssues(draft: StructuredFlowPlan) {
+export function structuredPlanIssues(draft: StructuredFlowPlan): { code: string; nodeId: string; path: string; }[] {
   const seen = new Set(['source']),
     consumed = new Set<string>()
   const issues: { code: string; nodeId: string; path: string }[] = []

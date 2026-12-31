@@ -25,7 +25,7 @@ import type { StoredHumanGate } from '../../shared/agent-flow/human-gate'
 import type { CoordinationRun } from './coordination-store'
 import type { FlowAssetStore } from './asset-store'
 
-const same=(a:unknown,b:unknown)=>canonicalFlowJson(a??null)===canonicalFlowJson(b??null)
+const same=(a:unknown,b:unknown): boolean=>canonicalFlowJson(a??null)===canonicalFlowJson(b??null)
 const nonempty=(v:unknown):v is string=>typeof v==='string'&&!!v
 const deny=():never=>{throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')}
 
@@ -80,7 +80,7 @@ export function supportedRefreshAgent(graph:FlowGraph,file:ProjectFile,stage:Flo
 /** Specialist proof differs from capability: the immutable result belongs to its private
  * tool but the business Agent's saved logical port AND its task/plan must independently agree. */
 type ProofInput={db:Database.Database;run:CoordinationRun;file:ProjectFile;assets:FlowAssetStore;nodeId:string;taskId:string}
-function exactApprovedEvent(db:Database.Database,record:AgentTaskRecord,gateId:string,waitRevision:number,refs:FlowCommandReceipt['outputRefs'],roleId:string){
+function exactApprovedEvent(db:Database.Database,record:AgentTaskRecord,gateId:string,waitRevision:number,refs:FlowCommandReceipt['outputRefs'],roleId:string): ReturnType<FlowCollaborationStore['read']>[number] | undefined{
   const thread=agentThread(record.snapshot)
   const events=new FlowCollaborationStore(db).read(thread).filter(e=>e.action==='submit'&&
     e.projectId===record.snapshot.projectId&&e.nodeId===record.snapshot.agentNodeId&&e.taskId===record.snapshot.taskId&&
@@ -209,11 +209,11 @@ function verifyAgentProof(input:ProofInput,waiting:boolean):{child:CoordinationR
     return {child,record,gate,receipt:{...receipt,outputRefs:refs}}
   }catch{return deny()}
 }
-export function verifiedRefreshAgentOutput(input:ProofInput){
+export function verifiedRefreshAgentOutput(input:ProofInput): Pick<ReturnType<typeof verifyAgentProof>, 'child' | 'receipt'>{
   const {child,receipt}=verifyAgentProof(input,false)
   return {child,receipt}
 }
-export function verifiedRefreshAgentWait(input:ProofInput){
+export function verifiedRefreshAgentWait(input:ProofInput): Required<ReturnType<typeof verifyAgentProof>> & { approved: boolean }{
   const proof=verifyAgentProof(input,true)
   if(!proof.gate)return deny()
   const gate=proof.gate

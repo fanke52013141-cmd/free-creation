@@ -13,23 +13,23 @@ import {SHORT_FILM_GOAL} from '../../src/shared/agent-flow/plan-recipe-intent'
 import {validateNodeSchema} from '../../src/shared/node-schemas'
 import type {ProjectFile} from '../../src/shared/types'
 
-async function verify(){
+async function verify(): Promise<void>{
   process.env.CANVAS_DATA_DIR=mkdtempSync(join(tmpdir(),'fc-d6-control-'))
-  const get=()=>getDb()
+  const get=(): ReturnType<typeof getDb>=>getDb()
   get().prepare("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','isolated',0,0)").run()
   const file:ProjectFile={version:1,meta:{id:'p',name:'isolated',createdAt:0,updatedAt:0,graphVersion:0}, nodes:[],edges:[],groups:[],tldrawSnapshot:{store:{}}}
   let requests=0, catalogReads=0
-  const host=()=>new FlowBuilderHost(get(),()=>file,()=>true,async()=>{requests++;throw Error('no model transport allowed')})
+  const host=(): FlowBuilderHost=>new FlowBuilderHost(get(),()=>file,()=>true,async()=>{requests++;throw Error('no model transport allowed')})
   let builder=host()
   const req:FlowPlanRequest={projectId:'p',intentId:'one',requestId:'req1',expectedPlanRevision:0,goal:SHORT_FILM_GOAL,specialistModel:'qa-binding',processingModel:'qa-processing',inputSource:'human-at-run',maxSteps:40,maxActiveMs:600000,maxParallelTasks:3}
-  const suggest=(actual:unknown, principal='isolated-actor')=>suggestFlowPlan(actual,principal,{builder,isActive:()=>true,bindings:async()=>{catalogReads++;return {
+  const suggest=(actual:unknown, principal='isolated-actor'): ReturnType<typeof suggestFlowPlan>=>suggestFlowPlan(actual,principal,{builder,isActive:()=>true,bindings:async()=>{catalogReads++;return {
    specialistBindings:new Set(['qa-binding']),processingBindings:new Set(['qa::processing']),processingKey:'qa::processing',catalog:buildCapabilityCatalog()}}})
-  const parsed=async(input:unknown,principal?:string)=>{
+  const parsed=async(input:unknown,principal?:string): Promise<Extract<FlowPlanReply, { ok: true }>>=>{
     const r=FlowPlanReply.parse(await suggest(input,principal))
     if(!r.ok)throw Error(JSON.stringify(r))
     return r
   }
-  const gate=(enabled:boolean)=>get().prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('stageWorkspaceV1:p',enabled?'true':'false')
+  const gate=(enabled:boolean): import('better-sqlite3').RunResult=>get().prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('stageWorkspaceV1:p',enabled?'true':'false')
   assert.equal(builder.planEnabled('p'),false)
   assert.deepEqual(await suggest(req),{ok:false,issues:[{code:'WORKSPACE_DISABLED'}]})
   assert.equal(catalogReads,0);assert.equal(builder.listGraphPreviews('p').length,0)
@@ -75,7 +75,7 @@ async function verify(){
   const third=await parsed({...alter,expectedPlanRevision:2,requestId:'req3'});const before=Date.now
   try{Date.now=()=>third.expiresAt;await assert.rejects(()=>builder.authorizeGraph({projectId:'p',buildId:third.buildId}),/FLOW_REVISION_CONFLICT/)}finally{Date.now=before}
   console.log('PASS: reopen retains discarded/replay state, independent authority; expired preview denied')
-  const count=()=>builder.listGraphPreviews('p').length,n=count()
+  const count=(): number=>builder.listGraphPreviews('p').length,n=count()
   for(const override of [{goal:SHORT_FILM_GOAL+'并发布'},{sourceFiles:['secret.txt']},{maxSteps:1},{specialistModel:'unknown'}]){
     const r=await suggest({...req,...override});assert.equal(r.ok,false)
   }
@@ -113,5 +113,5 @@ async function verify(){
   for(const value of [{proposal:{...card,prop:' '}},{proposal:{...card,secret:'no'}},{proposal:card,secret:'no'}])assert.equal(validateNodeSchema(schema,value).ok,false)
   console.log('PASS: unknown intent / hidden inputs / budget / foreign model denied; raw source-card fields confined; 0 model calls, empty canvas')
 }
-export async function runHostControls(){try{await verify()}finally{closeDb()}}
+export async function runHostControls(): Promise<void>{try{await verify()}finally{closeDb()}}
 if(process.argv.includes('--d6-host'))runHostControls().catch(e=>{console.error(e);process.exitCode=1})

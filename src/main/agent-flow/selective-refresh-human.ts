@@ -12,7 +12,7 @@ import { projectSemanticRevision } from './command-intent'
 import type { CoordinationRun, CoordinationStore } from './coordination-store'
 import type { FlowAssetStore } from './asset-store'
 
-const same=(a:unknown,b:unknown)=>canonicalFlowJson(a??null)===canonicalFlowJson(b??null)
+const same=(a:unknown,b:unknown): boolean=>canonicalFlowJson(a??null)===canonicalFlowJson(b??null)
 const deny=():never=>{throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')}
 type Child=CoordinationRun['children'][number]
 type Context={db:Database.Database;store:CoordinationStore;assets:FlowAssetStore;run:CoordinationRun;file:ProjectFile;nodeId:string;taskId:string}
@@ -60,7 +60,7 @@ function exact(ctx:Context):{child:Child;meta:Record<string,unknown>;rows:Row[];
     return {child,meta,rows,open:receipt}
   }catch{return deny()}
 }
-function recover(ctx:Context,child:Child,meta:Record<string,unknown>,attempt:Child['humanTaskAttempt'],state:'ready'|'waiting'){
+function recover(ctx:Context,child:Child,meta:Record<string,unknown>,attempt:Child['humanTaskAttempt'],state:'ready'|'waiting'): ReturnType<typeof recoverHumanTaskAttempt>{
   const proof=structuredClone(ctx.run)
   const c=proof.children.findLast(x=>x.nodeId===child.nodeId)!
   c.state=state
@@ -69,7 +69,7 @@ function recover(ctx:Context,child:Child,meta:Record<string,unknown>,attempt:Chi
 }
 /** Wait proven by saved C4 view, matching skipped-open ledger, and exact frozen inputs.
  * Neither reading the wait nor recovering it can apply human input. */
-export function verifiedRefreshHumanWait(ctx:Context){
+export function verifiedRefreshHumanWait(ctx:Context): { child: Child; meta: Record<string, unknown>; open: FlowCommandReceipt; result: Extract<ReturnType<typeof recover>, { state: 'waiting' }> }{
   const {child,meta,rows,open}=exact(ctx)
   if(rows.length!==1||!['ready','waiting','blocked'].includes(child.state))return deny()
   const result=recover(ctx,child,meta,{commandId:open.commandId},'ready')

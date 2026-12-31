@@ -13,9 +13,9 @@ const messages: Record<string, string> = {
   FLOW_PLAN_PROCESSING_BINDING_REQUIRED: '请在模型设置中绑定已验证的「AI 处理」模型。',
   FLOW_REVISION_CONFLICT: '预览已变化，请查看画布中最新的方案。'
 }
-const explain = (code: string) => messages[code] ?? code
+const explain = (code: string): string => messages[code] ?? code
 type Receipt = Extract<FlowPlanReply, { ok: true }>
-export function FlowPlanComposer({ projectId }: { projectId: string }) {
+export function FlowPlanComposer({ projectId }: { projectId: string }): React.JSX.Element {
   const [open, setOpen] = useState(false),
     [goal, setGoal] = useState(''),
     [freeText, setFreeText] = useState(false),
@@ -70,7 +70,7 @@ export function FlowPlanComposer({ projectId }: { projectId: string }) {
   }, [open])
   const local = localPlanIntent({ goal })
   const text = freeText || (local.ok && local.recipe === 'text-refinement')
-  const submit = async () => {
+  const submit = async (): Promise<void> => {
     if (locked.current) return
     locked.current = true
     setPending(true)

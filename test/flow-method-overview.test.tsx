@@ -5,6 +5,7 @@ import {createRoot} from 'react-dom/client'
 import type {Editor} from 'tldraw'
 import {expect,it,vi} from 'vitest'
 import {useConfirmStore} from '@renderer/stores/confirm'
+import {usePlanFeature} from '@renderer/canvas/use-plan-feature'
 import {FlowOverviewPanel} from '@renderer/canvas/FlowOverviewPanel'
 
 const state=vi.hoisted(()=>({readout:{} as Record<string,unknown>,start:vi.fn(),publish:vi.fn()}))
@@ -49,4 +50,41 @@ it('D7: reachable saved-method choices use a version-bound dialog; dismissing do
     await act(async()=>{window.dispatchEvent(new Event('focus'))})
     expect(host.querySelector('summary')?.textContent).not.toBe('流程方法包')
   }finally{await act(async()=>root.unmount());vi.unstubAllGlobals()}
+})
+
+it('plan access stays closed across project changes, late replies and re-enabling observation', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('React', React)
+  const reads: Array<(enabled: boolean) => void> = []
+  vi.stubGlobal('api', {
+    flowStageFeature: () => new Promise(resolve => {
+      reads.push(enabled => resolve({ ok: true, data: { enabled } }))
+    })
+  })
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  function Probe({ id, observe }: { id: string; observe: boolean }): React.JSX.Element {
+    return <span>{String(usePlanFeature(id, observe))}</span>
+  }
+  const show = async (id: string, observe = true): Promise<void> => {
+    await act(async () => { root.render(<Probe id={id} observe={observe} />) })
+    expect(container.textContent).toBe('false')
+  }
+  try {
+    await show('A')
+    await act(async () => reads[0](true))
+    expect(container.textContent).toBe('true')
+    await show('B')
+    await show('A')
+    await act(async () => reads[1](true))
+    expect(container.textContent).toBe('false')
+    await act(async () => reads[2](true))
+    expect(container.textContent).toBe('true')
+    await show('A', false)
+    await show('A')
+    expect(reads).toHaveLength(4)
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
 })

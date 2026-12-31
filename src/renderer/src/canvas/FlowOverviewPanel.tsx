@@ -446,7 +446,7 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   const [methodFeature,setMethodFeature]=useState('')
   useEffect(()=>{
     let current=true
-    const check=()=>{const api=window.api;if(!api?.flowStageFeature)return
+    const check=(): void=>{const api=window.api;if(!api?.flowStageFeature)return
       void api.flowStageFeature({projectId}).then(r=>{if(current)setMethodFeature(r.ok&&r.data.enabled?projectId:'')}).catch(()=>{if(current)setMethodFeature('')})}
     check();window.addEventListener('focus',check);return()=>{current=false;window.removeEventListener('focus',check)}
   },[projectId])

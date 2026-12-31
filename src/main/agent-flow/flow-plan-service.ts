@@ -8,7 +8,7 @@ import { type PlanAdmissionScope } from '../../shared/agent-flow/plan-proposal-p
 import type { FlowGraph } from '../../shared/agent-flow/flow-graph'
 import type { FlowBuilderHost } from './builder-host'
 
-const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+const digest = (v: unknown): string => createHash('sha256').update(JSON.stringify(v)).digest('hex')
 type KnownIntent = Extract<ReturnType<typeof resolveTemplateIntent>, { ok: true }>
 type Stage = KnownIntent['steps'][number]
 type Intent =
@@ -72,7 +72,7 @@ function build(
   intent: Intent,
   graphId: string,
   processingKey: string | undefined
-) {
+): { raw: { schemaVersion: number; inputProtocol: string; graphId: string; name: string; goal: string; budgets: { maxSteps: number; maxParallelTasks: number; maxActiveMs: number; timePolicy: string; }; entry: string; exits: string[]; nodes: Record<string, unknown>[]; edges: Record<string, unknown>[]; }; all: Stage[]; } {
   const nodes: Record<string, unknown>[] = [],
     edges: Record<string, unknown>[] = []
   const material = intent.recipe === 'short-film-summary' ? 'brief' : 'source'
@@ -93,7 +93,7 @@ function build(
           ...intent.steps
         ]
       : intent.steps
-  const jsonParams = (schema: string) => ({
+  const jsonParams = (schema: string): { featureKey: string; expectedModelKey: string | undefined; requestBudgetBytes: number; jsonSchema: { id: string; version: number; }; mode: string; maxTokens: number; } => ({
     featureKey: 'text.process',
     expectedModelKey: processingKey,
     requestBudgetBytes: 16384,
@@ -101,7 +101,7 @@ function build(
     mode: 'json',
     maxTokens: 1536
   })
-  const isExtract = (id: string) =>
+  const isExtract = (id: string): boolean =>
     intent.recipe === 'scoped-text-plan'
       ? intent.extractors.has(id)
       : intent.recipe === 'short-film-summary' && (id === 'scene' || id === 'prop')
@@ -119,13 +119,13 @@ function build(
   )
   // A specialist's private executor must actually create a deliverable; text-pass would
   // return the *input* verbatim while the UI advertised a new creative draft/summary.
-  const outputFor = (id: string, original: string) =>
+  const outputFor = (id: string, original: string): string =>
     isExtract(id)
       ? 'out-value'
       : all.some((x) => x.id === id && x.kind === 'agent')
         ? 'out-json'
         : original
-  const schemaFor = (id: string) => (id === 'script' ? 'flow.script-card' : 'flow.plan-text')
+  const schemaFor = (id: string): "flow.script-card" | "flow.plan-text" => (id === 'script' ? 'flow.script-card' : 'flow.plan-text')
   for (const s of all) {
     const tool = s.id + '-tool'
     const sources = s.consumes.flatMap((input) =>
@@ -136,14 +136,14 @@ function build(
           : []
     )
     const selectors: Record<string, unknown>[] = []
-    const targetPort = (port: string) => (port === 'out-json' ? 'in-json' : 'in-text')
-    const edge = (src: (typeof sources)[number], to: string, port: string) =>
+    const targetPort = (port: string): "in-json" | "in-text" => (port === 'out-json' ? 'in-json' : 'in-text')
+    const edge = (src: (typeof sources)[number], to: string, port: string): number =>
       edges.push({
         kind: 'data',
         from: { nodeId: src.stage, portId: src.port },
         to: { nodeId: to, portId: port }
       })
-    const selector = (src: (typeof sources)[number], consumer: object) => ({
+    const selector = (src: (typeof sources)[number], consumer: object): { sourceStageKey: string; sourcePortId: string; path: string; consumer: object; as: string; required: boolean; } => ({
       sourceStageKey: src.stage,
       sourcePortId: src.port,
       path: src.field,

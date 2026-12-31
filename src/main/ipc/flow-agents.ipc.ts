@@ -587,7 +587,7 @@ export function registerFlowAgentsIpc(
         } else {
           data = builder.claimPlanApply(projectId,buildId,lease)
           const sender = event.sender
-          const cleanup = () => {
+          const cleanup = (): void => {
             builder.releasePlanClaim(buildId,lease)
             sender.removeListener('destroyed',cleanup)
             sender.removeListener('render-process-gone',cleanup)
@@ -748,7 +748,7 @@ export function registerFlowAgentsIpc(
   })
   // F8：把**同一个**宿主实例以窄接口发布给本地外部接入（CLI/MCP）。
   // 外部 run/pause/stop/build/review 一律经由它调用；另建实例会出现两个权威并互相覆盖事实。
-  const runWithPublication = (raw:unknown,method?:MethodSelection) => runWithRootReadback(FlowAgentRunSchema.parse(raw), {
+  const runWithPublication = (raw:unknown,method?:MethodSelection): Promise<import('../../shared/agent-flow/desktop-tasks').FlowAgentReply> => runWithRootReadback(FlowAgentRunSchema.parse(raw), {
       run: (query) => method ? coordinator.runMethodOnCanvas(query,method) : host.run(query), inspect: (query) => host.inspect(query),
       active: (id) => desktop.isActive(id), file: method ? readStageRevisionProject : openProject,
       revisionStamp: (id) => {

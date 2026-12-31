@@ -353,13 +353,24 @@ export class FlowCoordinatorHost {
     authority: RefreshAuthority,
     scope: readonly string[],
     action: RefreshAuthorityAction
-  ) {
+  ): { actorDigest: string; permission: string; } {
     return authorizeSelectiveRefresh(authority,principal,input,scope,action)
   }
   private refreshProjected(run: CoordinationRun,authority:RefreshAuthority): boolean {
     return run.code==='FLOW_STAGE_REFRESH_REQUIRED' && hasProjectedRefreshOrigin(this.db,run,this.refreshFile(run,authority),this.assets)
   }
-  private refreshRouting(run: CoordinationRun,authority:RefreshAuthority) {
+  private refreshRouting(run: CoordinationRun,authority:RefreshAuthority): {
+    graph: FlowGraph
+    file: ProjectFile
+    iterations: Record<string, number>
+    snapshot: ReturnType<FlowCoordinatorHost['graphRoutingSnapshot']>
+    readFacts: {
+      stageFacts: StageEntryFacts
+      executionSkipped: Set<string>
+      loopIterations: Record<string, number>
+      isRequiredInput: ReturnType<FlowCoordinatorHost['requiredGraphInput']>
+    }
+  } {
     const graph = run.config.graph
     if (run.config.executionMode !== 'graph' || graph?.inputProtocol !== 'scoped-v2')
       throw new AgentRuntimeError('FLOW_REFRESH_SCOPE_UNSUPPORTED', 'selective-refresh')
@@ -394,7 +405,7 @@ export class FlowCoordinatorHost {
     principal: StageWorkspacePrincipal,
     authority: RefreshAuthority,
     action: 'preview' | 'apply'
-  ) {
+  ): { run: CoordinationRun; facts: RefreshAdmissionFacts; auth: { actorDigest: string; permission: string; }; } {
     const run = this.refreshRun(input,authority)
     const selectedAuth = this.refreshActor(input,principal,authority,input.selectedNodeIds,action)
     const routing = this.refreshRouting(run,authority)
@@ -495,7 +506,7 @@ export class FlowCoordinatorHost {
     raw: unknown,
     principal: StageWorkspacePrincipal,
     authority: RefreshAuthority
-  ) {
+  ): { operationId: string; plan: RefreshScopePlan; quote: RefreshQuote; expiresAt: number } {
     const input = RefreshInputSchema.parse(raw),
       { facts, auth, run } = this.refreshFacts(input, principal, authority, 'preview')
     if (run.stageRefreshHistory?.some((r) => r.operationId === input.operationId))
@@ -751,7 +762,7 @@ export class FlowCoordinatorHost {
         throw new AgentRuntimeError('FLOW_REFRESH_RECOVERY_REQUIRED','selective-refresh')
     }
   }
-  private proveRefreshOutput(run:CoordinationRun,id:string,taskId:string,authority:RefreshAuthority){
+  private proveRefreshOutput(run:CoordinationRun,id:string,taskId:string,authority:RefreshAuthority): ReturnType<typeof verifiedRefreshAgentOutput>{
     const before=this.refreshFile(run,authority),stage=run.config.graph?.nodes.find(n=>n.nodeId===id)
     const input={db:this.db,run,file:before,assets:this.assets,nodeId:id,taskId}
     const proof=stage?.kind==='agent'?verifiedRefreshAgentOutput(input):stage?.kind==='human-task'?
@@ -962,7 +973,7 @@ export class FlowCoordinatorHost {
       completed:structuredClone(a.completed),retainedStale:[...(run.stageRefreshRequired??[])],
       humanWait:{nodeId:w.nodeId,taskId:w.taskId,waitRevision:w.waitRevision}}
   }
-  private proveRefreshHumanWait(run:CoordinationRun,authority:RefreshAuthority,op:RefreshOperation){
+  private proveRefreshHumanWait(run:CoordinationRun,authority:RefreshAuthority,op:RefreshOperation): ({ kind: 'agent' } & ReturnType<typeof verifiedRefreshAgentWait>) | ({ kind: 'c4' } & ReturnType<typeof verifiedRefreshHumanWait>){
     const a=run.stageRefresh,w=a?.humanWait
     if(!a||a.operationId!==op.operationId||a.state!=='awaiting_human'||!w||run.state!=='waiting'||
       run.waitRevision!==w.parentWaitRevision||a.approvedNodeIds.length!==1||a.approvedNodeIds[0]!==w.nodeId||
@@ -1149,7 +1160,7 @@ export class FlowCoordinatorHost {
         )
         if (!fitsStepBudget(run,continuingHuman?0:1))
           throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'selective-refresh')
-        const beforeEffect=() => {
+        const beforeEffect=(): ProjectFile => {
             const live=this.store.byTask(run.projectId,run.taskId)
             if(!live?.stageRefresh||live.stageRefresh.operationId!==admission.operationId||
               live.stageRefresh.state!=='admitted'||live.state!=='running'||
