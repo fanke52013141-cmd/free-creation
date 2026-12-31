@@ -4,7 +4,9 @@
   right: 16px;
   z-index: 6;
   display: flex;
-  width: 280px;
+  width: min(280px, calc(100% - 32px));
+  min-width: 0;
+  overflow-wrap: anywhere;
   max-height: 60%;
   flex-direction: column;
   gap: 10px;
@@ -14,6 +16,21 @@
   border-radius: var(--node-radius);
   background: var(--card);
   color: var(--txt);
+}
+
+/* The preview and right drawer are direct canvas-host siblings. Reserve the same
+   drawer space as the other canvas controls instead of covering the drawer. */
+.canvas-host:has(> .side-panel, > .node-contract-panel, > .chat-side-panel) > .flow-graph-preview-panel {
+  right: calc(var(--drawer-space) + 16px);
+  width: min(280px, calc(100% - var(--drawer-space) - 32px));
+}
+
+/* Below the normal desktop minimum, keep both controls visible in a narrow canvas.
+   This only adjusts the shared drawer token while the two panels coexist. */
+@media (max-width: 620px) {
+  .canvas-host:has(> .flow-graph-preview-panel):has(> .side-panel, > .node-contract-panel, > .chat-side-panel) {
+    --side-panel-width: min(420px, max(220px, 54vw), calc(100% - 208px));
+  }
 }
 
 .flow-stage-rail ~ .flow-graph-preview-panel {
@@ -62,12 +79,16 @@
 
 .flow-graph-preview-panel-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .flow-graph-preview-confirm,
 .flow-graph-preview-discard {
-  flex: 1;
+  flex: 1 1 100px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 6px 8px;
   border-radius: 6px;
   font-size: 12px;

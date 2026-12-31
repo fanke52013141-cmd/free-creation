@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Agent Flow workspace, D2 discussion confirmation and method IPC derive exact renderer trust from main startup; no transport contract/version or authorization change; targeted sender and native consent regression retained.",
+  "reason": "Agent Flow workspace, D2 discussion confirmation and method IPC derive exact renderer trust from main startup; no transport contract/version or authorization change; targeted sender and native consent regression retained. Also reserve drawer space for the reachable Agent Flow preview and wrap controls in narrow viewports; CSS-only layout with analytic source geometry checks; real browser and original native cancellation regressions required, no IPC or contract changes.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "476825701f8b70f6714a153c92af120136d6d74afbef5f9405fa529feb816143",
