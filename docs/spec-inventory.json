@@ -417,6 +417,346 @@
         {
           "path": "test/composite-public-boundary.test.ts",
           "name": "V07 exact public upgrade rollback proof / stale-before-admission"
+        },
+        {
+          "path": "test/flow-stage-transport-access.test.ts",
+          "name": "isolated access lifecycle, not human acceptance never inherits a grant across principal, branch, source, project, window, or expired lease"
+        },
+        {
+          "path": "test/flow-stage-transport-access.test.ts",
+          "name": "isolated access lifecycle, not human acceptance refuses late positive confirmation at the client decision deadline"
+        },
+        {
+          "path": "test/flow-stage-transport-service.test.ts",
+          "name": "L2 actual typed desktop handler + authenticated LocalAccessService + disk; renderer and consent are fixture ports, not native/human requires authentic frame, active opt-in and stable external actor before access"
+        },
+        {
+          "path": "test/flow-stage-transport-service.test.ts",
+          "name": "L2 actual typed desktop handler + authenticated LocalAccessService + disk; renderer and consent are fixture ports, not native/human serves the same saved draft through mixed entries; rejects unauthorized and stale replays, never leaks body in receipts"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport previewAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport applyAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport inspectAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport recoverAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport cancelAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.list"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.clone"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "replays preview only against live exact authorization; never stores draft material or silently confirms"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "keeps exact native fields, all downstream branches and the last JSON bytes; no second approval after denial or navigation"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "propagates named recoverable edit errors without serializing arbitrary source text"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "does not reset the real confirmation deadline on page 2; closing the owner cancels a late final click"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "U11 native copy names a distinct effect and binds every reviewed source, including non-text and non-ASCII tails"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "does not use a stale historical-copy receipt as grant to future branches or fresh authorization epochs"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "reads a terminal original receipt without rebinding its old draft to the successor"
+        },
+        {
+          "path": "test/flow-stage-transport-service.test.ts",
+          "name": "actual three entry adapters decline adoption in a preparation-only project, with no formal writes or approvals"
+        },
+        {
+          "path": "test/flow-plan-suggest.test.ts",
+          "name": "U13/E26/E27 technical controls: five illegal proposals, revision CAS, isolation, cancel, expiry; no business execution"
+        },
+        {
+          "path": "test/flow-plan-suggest.test.ts",
+          "name": "does not silently compile a partly recognized request with appended operations"
+        },
+        {
+          "path": "test/flow-plan-suggest.test.ts",
+          "name": "does not accept implicit history, caller-supplied catalog, or execution approval"
+        },
+        {
+          "path": "test/flow-selective-refresh-authority.test.ts",
+          "name": "D5 stable authenticated exact-scope authorization same authenticated owner after reopening can identify the original receipt without reusing the connection ID"
+        },
+        {
+          "path": "test/flow-selective-refresh-authority.test.ts",
+          "name": "D5 stable authenticated exact-scope authorization denies missing predecessor, duplicate scope and expired authorization; scope/epoch changes invalidate the permission digest"
+        },
+        {
+          "path": "test/flow-selective-refresh-authority.test.ts",
+          "name": "D5 stable authenticated exact-scope authorization trusted adapter cannot mutate the caller’s reviewed operation/scope by holding callback arguments"
+        },
+        {
+          "path": "test/flow-selective-refresh-production-transport.test.ts",
+          "name": "D5 production transport local processor legacy uses actual zero quote, native scope and original authenticated receipt only"
+        },
+        {
+          "path": "test/flow-selective-refresh-production-transport.test.ts",
+          "name": "D5 production transport local processor structured uses actual zero quote, native scope and original authenticated receipt only"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-registry.test.ts",
+          "name": "registers strict discover and exact C4 resume across the same CLI/MCP/IPC contract"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-registry.test.ts",
+          "name": "allows one exact new C4 wait, never a client supplied decision or terminal wait payload"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-transport.test.ts",
+          "name": "D5 actual C4 transport cli preserves new wait, native scope, fixed input and no resend"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-transport.test.ts",
+          "name": "D5 actual C4 transport mcp preserves new wait, native scope, fixed input and no resend"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-transport.test.ts",
+          "name": "D5 actual C4 transport desktop preserves new wait, native scope, fixed input and no resend"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-transport.test.ts",
+          "name": "D5 actual C4 transport reopen preserves new wait, native scope, fixed input and no resend"
+        },
+        {
+          "path": "test/flow-selective-refresh-resume-transport.test.ts",
+          "name": "D5 actual C4 transport chain preserves new wait, native scope, fixed input and no resend"
+        },
+        {
+          "path": "test/flow-selective-refresh-transport-authority.test.ts",
+          "name": "D5 independent exact-scope transport authority (synthetic adapter, no real human approval) rejects extra approval, identity, expiry, quoted cost and malformed duplicate input at the shared wire"
+        },
+        {
+          "path": "test/flow-selective-refresh-transport-authority.test.ts",
+          "name": "D5 independent exact-scope transport authority (synthetic adapter, no real human approval) allows only exact native-approved wave scope; never reuses D4 permission or previews alone"
+        },
+        {
+          "path": "test/flow-selective-refresh-transport-authority.test.ts",
+          "name": "D5 independent exact-scope transport authority (synthetic adapter, no real human approval) reopen with exact credential reads/reconciles same original epoch, never gets new send grant"
+        },
+        {
+          "path": "test/flow-selective-refresh-transport-authority.test.ts",
+          "name": "D5 independent exact-scope transport authority (synthetic adapter, no real human approval) native rejection stores only bounded metadata; replay never reopens dialog or executes"
+        },
+        {
+          "path": "test/flow-selective-refresh-transport-authority.test.ts",
+          "name": "D5 independent exact-scope transport authority (synthetic adapter, no real human approval) late choice, changed exact cost or unknown bound leave no approved authority"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.refreshPreview as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.refreshApply as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.refreshInspect as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.refreshRecover as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.refreshDiscover as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.refreshResume as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "selective refresh has exact distinct reviewed-intent and generic envelope IDs; no forged fee/approval"
+        },
+        {
+          "path": "test/local-agent-cooperate-host.test.ts",
+          "name": "真实 Host/Store 外部 cooperate 四 action note/discuss/submit/revise 均经真实服务与宿主，持久化 external clientId，普通调用仍为 user"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.catalog reads the desktop capability catalog without exposing skill instructions or connection secrets"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.catalog requires the project to be open on the desktop canvas (GUI admission parity)"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect returns the persisted task view for a waiting task through the desktop host path"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect projects coordinator waitReason and children without treating active children as human work"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect S17: 外部协调器只读投影中，人工等待与 queued 兄弟的优先级"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect S17: 外部协调器只读投影中，人工等待与 running 兄弟的优先级"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect returns no task without inventing facts"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect never rewrites a running task to session-lost from outside"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.inspect rejects cross-project node ids, invalid input and unopened projects"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.collaboration reads collaboration messages and never writes to the thread"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.collaboration returns the frozen scoped input and refuses a damaged asset through the actual external operation"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAgent.collaboration rejects nodes without a persisted task and non-agent nodes"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAsset submit/list/read fixes the saved output into an immutable version with idempotent replay"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAsset submit/list/read requires a matching saved revision and a valid target"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAsset submit/list/read flushes the open canvas through the desktop save barrier before fixing a version"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAsset submit/list/read does not bypass project occupancy for writes"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "flowAsset submit/list/read rejects cross-project version reads and oversized values honestly"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "unopened Flow lifecycle actions keeps impersonation-prone actions unregistered while run/build/review go through the shared host port"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "unopened Flow lifecycle actions records only the shared dispatch lifecycle for opened operations (no new event types)"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "BL-10 节点流即能力（发布 → 目录 → 校验/编译） 发布后出现在 flowAgent.catalog，并可被 flowGraph.validate/compile 引用"
+        },
+        {
+          "path": "test/local-agent-flow-agents-access.test.ts",
+          "name": "BL-10 节点流即能力（发布 → 目录 → 校验/编译） 未发布的节点流引用在编译前被拒绝（不静默降级）"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "external scoped discussion versioning uses the authoritative published host for opt-in metadata rather than a new observer"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "external scoped discussion versioning forwards only opt-in selection and never adds a field to an old cooperation response"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 宿主未发布时如实拒绝（不降级成本地替身）"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate note 事件不触发模型预检，且落库时带 actor=external"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate discuss/revise 会真实调用模型，必须先过工具调用预检"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 预检失败时不写任何协作事件（付费路径第一道闸门）"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 非法 action 与重复的 selectedOutputs 被同一 Schema 拒绝"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 宿主回执缺任务视图时如实报错，不伪造成功"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 节点没有持久化任务时给稳定码 AGENT_TASK_MISSING（不再是 unknown）"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate BL-01：采纳意见（accepted=true）须人在 GUI 允许；确认框说明了节点与内容"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate BL-01：人拒绝时 HUMAN_DENIED，且不写任何协作事件"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate BL-01：普通交流（note 未采纳）不打扰人"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate BL-01：没有桌面可确认时人工决定如实 DESKTOP_UNAVAILABLE（不放行）"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 明示决定作用域：外部改稿须展示同一 V1 与 V2，桌面拒绝不得写协作事件"
+        },
+        {
+          "path": "test/local-agent-flow-cooperate-access.test.ts",
+          "name": "flowAgent.cooperate 过期门、超长预览及不合法动作不得弹出含糊确认或转发给宿主"
+        },
+        {
+          "path": "test/qianwen-external-access.test.ts",
+          "name": "外部 Agent（CLI/MCP）千问连接、能力验证与绑定同源链路 model.connection.save / model.definition.save 支持 qianwen，密钥不回传；validate 强制双确认与已验证绑定门禁"
+        },
+        {
+          "path": "test/qianwen-external-access.test.ts",
+          "name": "外部 Agent（CLI/MCP）千问连接、能力验证与绑定同源链路 外部 model.validate 复用 GUI 同一验证适配器：真实跑验证→写入 model_validations→绑定成功/失败双向门禁"
         }
       ],
       "gaps": [
@@ -424,9 +764,12 @@
         "外部真实 MCP/CLI 与打开原生工作台仍需 E3/E4。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "Desktop 三个新增 IPC 用例使用受控替身和真实临时文件，不是外部接口的真实三入口或安装包验收。",
-        "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。"
+        "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。",
+        "D0–D3 此处仅映射同源自动化/合成宿主；不会替代受信原生桌面外部链路、真实人工决策或 D4–D8。",
+        "D4 新增具名测试为同源单元、真实临时数据库/SDK及受控合成宿主；不替代原生 GUI/CLI/MCP 业务闭环、真人批准、真实供应商或 D5–D8，未覆盖的逐行验收仍开放。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "AGENT_PARITY_SPEC.md": {
       "implementation": "partial",
@@ -669,6 +1012,466 @@
         {
           "path": "test/composite-upgrade-dialog-rollback.test.ts",
           "name": "节点流升级事务期间不重新预检 保存延迟失败时真实画布始终保留原绑定、独立编辑和可重试弹窗 (concurrent=true)"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP does not revoke or rename old operations"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP takes mutation identity from the operation envelope only"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport previewAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport applyAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport inspectAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport recoverAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "typed public adoption transport cancelAdoption has one explicit transport channel and exact no-approval input"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.list"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "U11 previously formal version -> independent trial is not adoption publishes a strict scoped flowStage.revisionHistory.clone"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "replays preview only against live exact authorization; never stores draft material or silently confirms"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "keeps exact native fields, all downstream branches and the last JSON bytes; no second approval after denial or navigation"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "propagates named recoverable edit errors without serializing arbitrary source text"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "does not reset the real confirmation deadline on page 2; closing the owner cancels a late final click"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "U11 native copy names a distinct effect and binds every reviewed source, including non-text and non-ASCII tails"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "does not use a stale historical-copy receipt as grant to future branches or fresh authorization epochs"
+        },
+        {
+          "path": "test/flow-revision-transport.test.ts",
+          "name": "reads a terminal original receipt without rebinding its old draft to the successor"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.list as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.open as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.get as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.save as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.fork as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.archive as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.context as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.discuss as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.discussionScope as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.authorizeDiscussion as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.revokeDiscussion as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.requestAccess as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.revokeAccess as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.feature as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.previewAdoption as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.applyAdoption as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.inspectAdoption as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.recoverAdoption as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.cancelAdoption as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.listRevisionHistory as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP publishes flowStage.cloneRevisionHistory as an explicit strict operation"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP requires possible text cost, specific preview, and independent request consent"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "Stage workspace public transport registration on the same runtime registry as CLI and MCP defines an explicit IPC channel per action, not an arbitrary dispatcher"
+        },
+        {
+          "path": "test/flow-stage-transport-registry.test.ts",
+          "name": "one SDK connection keeps its own authority; equal client names on two connections do not share grants"
+        },
+        {
+          "path": "test/flow-stage-transport-service.test.ts",
+          "name": "actual three entry adapters decline adoption in a preparation-only project, with no formal writes or approvals"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-05 trusted-window asset submit cannot resolve an unknown project"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-05 trusted-window asset list cannot resolve an unknown project"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-05 trusted-window asset read cannot resolve an unknown project"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent run before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent build before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent review before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent inspect before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent stop before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent pause before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent catalog before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent collaboration before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on Agent cooperate before task effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery cancels only the matching Agent preflight and does not start a task"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery CFG-03 rejects an unverified text-only model before creating an Agent task or model request"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on asset submit before version effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on asset list before version effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 blocks foreign sources on asset read before version effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to prepare without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to dispatch without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to check without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to commit without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to lookup without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to unknown without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to abort without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to availability without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to attach without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-01 rejects foreign window and child-frame calls to detach without side effects"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-02 rejects long-id at command IPC without persistence or dispatch"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-02 rejects unknown-key at command IPC without persistence or dispatch"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-02 rejects prototype-key at command IPC without persistence or dispatch"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-02 rejects duplicate-port at command IPC without persistence or dispatch"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-02 rejects too-many-refs at command IPC without persistence or dispatch"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery SEC-02 rejects self-target at command IPC without persistence or dispatch"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery rejects inactive projects before reserving or dispatching a command"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery rejects foreign windows and child frames with one terminal and no private body"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery persists before dispatch, does not redispatch duplicates, and expires pending to unknown"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery keeps business reservation and response intact when the diagnostic sink throws"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "desktop command IPC lifecycle and recovery logs a startup recovery failure without replay or exposing the database error"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "A-19: an admitted command outlives the handshake timeout, not its parent budget"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "an old scoped delivery poll cannot cancel or disarm a newer recovery lease"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "a current legacy delivery still relays cancellation"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "a current scoped delivery still relays cancellation"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "P3 adoption/readback IPC only accepts the active window main frame"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "accepts desktop dispatch controls only from the business main frame and only for an exact wait"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "H06 narrow preview rejects external actor and client approval fields; trusted query only"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "a queued manual check survives detach only once for the exact project/node/run, and never dispatches"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "a newly occupied node cannot use an old queue check after navigation"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "cleans a queued manual receipt on release"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "cleans a queued manual receipt on did-navigate"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "cleans a queued manual receipt on render-process-gone"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "cleans a queued manual receipt on destroyed"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "denies an admitted reservation for a deleted persisted target detach and reopen"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "denies an admitted reservation for a deleted persisted target replace active project and reopen"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "denies an admitted reservation for a deleted persisted target without leaving"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "preserves the ordinary new-node path: same mount, still unsaved"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "preserves the ordinary new-node path: reopened without saving"
+        },
+        {
+          "path": "test/agent-flow-command-ipc.test.ts",
+          "name": "preserves the ordinary new-node path: reopened after normal save"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "语音合成 speech（零成本门禁） 无朗读文本 → skipped，不发任何请求"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "语音合成 speech（零成本门禁） MiniMax 后端但功能未绑定已验证语音模型 → skipped，不发任何请求"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "语音合成 speech（零成本门禁） 本地 IndexTTS 后端缺参考音频 → skipped（不会退化成付费通道）"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "语音合成 speech（零成本门禁） 本地 IndexTTS 缺本机合成通道 → failed 并说明原因，仍不发付费请求"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "音色克隆 tts（零成本门禁） 缺参考语音 → skipped（输入阶段拦下）"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "音色克隆 tts（零成本门禁） 有参考语音但没有可用的 MiniMax 语音模型 → skipped（能力阶段拦下），不发任何请求"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "音色设计 voice-design（零成本门禁） 无音色描述 → skipped"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "音色设计 voice-design（零成本门禁） 有描述但功能未绑定已验证音色设计模型 → skipped，不发任何请求"
+        },
+        {
+          "path": "test/local-agent-audio-family-gating.test.ts",
+          "name": "音色设计 voice-design（零成本门禁） 没有功能解析通道且未选择供应商 → skipped（不猜测供应商）"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "千问连接与模型验证外部契约（CLI / MCP 与 GUI 同一 Schema） ConnectionProtocolSchema 接受 qianwen 且不影响既有协议"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "千问连接与模型验证外部契约（CLI / MCP 与 GUI 同一 Schema） model.connection.save 接受 qianwen 北京/新加坡地址；model.definition.save 接受三种语音 operation"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "千问连接与模型验证外部契约（CLI / MCP 与 GUI 同一 Schema） model.validate 契约允许三种语音操作，并要求 confirmNetwork / confirmCost 确认字段"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "agentNodeConfigIssue / node.config.set 千问参数门禁 tts backend=qianwen：按千问前缀规则校验 voiceId，跳过 MiniMax languageBoost 规则"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "agentNodeConfigIssue / node.config.set 千问参数门禁 speech 千问专属参数进入 schema 并校验取值范围"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "agentNodeConfigIssue / node.config.set 千问参数门禁 voice-design 千问目标模型校验 15–200 字 previewText（含切模型未带 previewText 场景）与前缀"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "Agent Flow params 与准入校验兼容千问 resolveNodeParams 支持 speech / tts backend=qianwen，拒绝未知 backend"
+        },
+        {
+          "path": "test/qianwen-agent-parity.test.ts",
+          "name": "Agent Flow params 与准入校验兼容千问 speechFlowConfigValid / ttsFlowConfigValid / speechFlowInputsValid 对千问的边界"
         }
       ],
       "gaps": [
@@ -679,9 +1482,12 @@
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "Desktop 三个新增 IPC 用例使用受控替身和真实临时文件，不是外部接口的真实三入口或安装包验收。",
         "新增 G05 是完整 Git 与真实浅边界的工具级拒绝诊断，不证明 GUI/CLI/MCP 业务验收。",
-        "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。"
+        "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。",
+        "D0–D3 此处仅映射同源自动化/合成宿主；不会替代受信原生桌面外部链路、真实人工决策或 D4–D8。",
+        "D4 新增具名测试为同源单元、真实临时数据库/SDK及受控合成宿主；不替代原生 GUI/CLI/MCP 业务闭环、真人批准、真实供应商或 D5–D8，未覆盖的逐行验收仍开放。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "NODE_CONTRACT_SPEC.md": {
       "implementation": "partial",
@@ -804,13 +1610,246 @@
         {
           "path": "test/project-background-persistence.test.ts",
           "name": "background generation: real project persistence / SQLite reopen, simulated editor and provider a loopback provider returns one image after leaving A; the original asset bytes and SQLite owner survive reopen"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "image-gen 接线（不产生真实请求） 归一化旧像素尺寸/画幅/分辨率、逐张提交、按连接顺序去重参考图"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "image-gen 接线（不产生真实请求） 未点名的参考图优先提交，文内编号仍指向原图"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "image-gen 接线（不产生真实请求） 上限夹紧、无提示词/取消/超量参考图都在请求前拦下"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "image-gen 接线（不产生真实请求） 模型专属分辨率档位不跨供应商外溢（即梦 1.5k 不发给 TOAPIS）"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "image-edit 接线（不产生真实请求） 标注迁移/编号提示词、遮罩语义与 TOAPIS 不发 mask 的能力门控"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "image-edit 接线（不产生真实请求） 缺原图/取消/标注不完整都在请求前拦下"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "video 接线（不产生真实请求） 参考模式：多参考顺序、时长/画幅/清晰度归一化、@图片编号、轮询与终态"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "video 接线（不产生真实请求） 首帧模式：画幅由帧决定（不发送 ratio），提交失败如实返回"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "video 接线（不产生真实请求） 提交成功后收到取消：补偿取消远端任务，不进入轮询"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "speech 接线（不产生真实请求） MiniMax 后端：模型绑定来自能力解析、音色档案优先于手填 voiceId、正文合并"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "speech 接线（不产生真实请求） 火山后端：连线音频按顺序 + 节点上传音频追加在末尾，超过 3 段在请求前拒绝"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "speech 接线（不产生真实请求） 本地 IndexTTS：走本机通道并逐字段传递运行时参数，绝不落到付费方法"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "tts 音色克隆接线（不产生真实请求） 参考音频来自连线时优先于节点上传，并把克隆参数与运行关联原样交给主进程"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "tts 音色克隆接线（不产生真实请求） 节点上传参考音频时沿用 refMediaId，并在不可用/取消时拦截"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "voice-design 接线（不产生真实请求） 描述与上游文本合并、试听文本/水印参数原样下发，音色档案回写"
+        },
+        {
+          "path": "test/paid-family-wiring.test.ts",
+          "name": "voice-design 接线（不产生真实请求） 非 MiniMax 绑定/取消/无描述都在请求前拦下"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "供应商预设的模态与语音模型可选性 火山语音模板只推荐 seed-audio-1.0，并按 audio 建模"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "供应商预设的模态与语音模型可选性 MiniMax 模板同时给出视频与语音模型，两类节点各取所需"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "供应商预设的模态与语音模型可选性 语音/视频专用模板不会把建议模型猜成 text"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "供应商预设的模态与语音模型可选性 每个语音通道都能列出自己的语音模型"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "MiniMax 一个供应商三种产品线时的模态归类 视频族按视频建模，H3 之外的历史型号也一样"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "MiniMax 一个供应商三种产品线时的模态归类 大模型不再被当成视频模型，语音与图片各归各位"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "MiniMax 一个供应商三种产品线时的模态归类 认不出型号时仍兜底成视频：新发布的 H 系列不能因为这份表落后就选不到"
+        },
+        {
+          "path": "test/provider-preset-modality.test.ts",
+          "name": "MiniMax 一个供应商三种产品线时的模态归类 用户手动补的 MiniMax-M2 不会出现在视频节点下拉里"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "speechExecutor 千问分支（GUI 与 Agent node.execute 共用） 千问模型合成：透传 backend=qianwen 与默认系统音色可用，不产字幕"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "speechExecutor 千问分支（GUI 与 Agent node.execute 共用） 使用匹配的千问音色档案成功合成，并以连线 voice_id 为准"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "speechExecutor 千问分支（GUI 与 Agent node.execute 共用） 拒绝跨供应商 / 跨千问连接 / 跨目标模型的音色档案，且绝不发出合成请求"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "speechExecutor 千问分支（GUI 与 Agent node.execute 共用） MiniMax 节点收到千问音色档案时拒绝；千问 Qwen3 超 600 字拒绝；无系统音色未给音色拒绝"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "ttsExecutor / cloneVoiceOption 千问分支 千问后端只选支持 voice.clone 的千问模型，out-json 携带 provider_id 与 target_model"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "ttsExecutor / cloneVoiceOption 千问分支 千问后端不会回退选到 MiniMax 模型；cosyvoice-v2 不支持设计的配置不会被误判"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "voiceDesignExecutor 千问分支与预检 千问设计成功输出带 target_model 的音色档案与试听音频"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "voiceDesignExecutor 千问分支与预检 千问设计前置预检：不支持设计的模型 → failed 且零网络调用"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "voiceDesignExecutor 千问分支与预检 千问设计前置预检：试听文本过短（默认 8 字场景） → failed 且零网络调用"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "voiceDesignExecutor 千问分支与预检 千问设计前置预检：前缀不合法 → failed 且零网络调用"
+        },
+        {
+          "path": "test/qianwen-executors.test.ts",
+          "name": "voiceDesignExecutor 千问分支与预检 千问设计前置预检：描述超过 500 字 → failed 且零网络调用"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问协议地址与能力矩阵 把用户可能填写的不同 Base URL 统一归一到 <origin>/api/v1"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问协议地址与能力矩阵 型号矩阵严格对齐官方：实时/Omni 排除，设计仅限支持型号，复刻不含 Qwen3"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问协议地址与能力矩阵 默认系统音色与官方音色表一致，cosyvoice-v3.5 明确无系统音色"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问协议地址与能力矩阵 前缀规则：1–10 位字母数字，自动前缀始终合法"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问合成请求体构造 SpeechSynthesizer 映射语速/音量/音调/采样率/指令/语种提示，不发 SSE 或字幕字段"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问合成请求体构造 SpeechSynthesizer 默认值与边界：音量整数化、空指令不发、关闭水印不发 enable_aigc_tag"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问合成请求体构造 Qwen3-TTS 只发 text/voice/language_type，不泄漏 SpeechSynthesizer 参数"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问合成请求体构造 cosyvoice-v3.5 无 voiceId 时拒绝构造，不拿空音色请求上游"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问音色复刻与设计请求体 复刻：voice-enrollment + create_voice；v2 与 4-tts 自动省略 language_hints"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问音色复刻与设计请求体 设计：parameters 位于顶层且 response_format=wav；preview_text 15–200 边界精确"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "千问音色复刻与设计请求体 query/delete 与响应解析"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "三节点配置与音色档案解析兼容千问 parseSpeechConfig 千问独立参数域不受 MiniMax 上限截断，字数上限按模型区分"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "三节点配置与音色档案解析兼容千问 parseTtsConfig / parseVoiceDesignConfig / voice.profile@1 保留千问溯源字段"
+        },
+        {
+          "path": "test/qianwen-tts.test.ts",
+          "name": "三节点配置与音色档案解析兼容千问 默认试听文本常量自身满足千问 15–200 字约束"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability 非 qianwen 协议或越界操作/非支持型号/新加坡设计：提交前 unsupported 且零网络请求"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability speech.synthesize 有系统音色：真实 POST 合成 + 无 Authorization 头下载 OSS 音频，产出一对域事件"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability speech.synthesize 对 Qwen3-TTS 命中 multimodal-generation 端点且 body 不带 volume/rate"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability speech.synthesize 对 cosyvoice-v3.5 无系统音色型号：临时设计音色 → 轮询 OK → 真实合成 → finally 自动 delete_voice"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability speech.synthesize 临时音色合成失败（HTTP 400）时也清理临时音色，且密钥脱敏"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability voice.design：真实创建并解码 Base64 试听音频，结束后 delete_voice 清理临时音色"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability voice.design 清理临时音色失败时在回执中如实提示用户手动清理"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability voice.clone：样本合成 → 下载样本（无鉴权头）→ create_voice → 轮询 OK → 克隆音色合成 → 清理"
+        },
+        {
+          "path": "test/qianwen-validation.test.ts",
+          "name": "validateQianwenCapability beforeSubmit 抛出 PROVIDER_DRIFTED 时原样抛出，不伪装为验证 failed 也不发 failed 域事件"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
-        "N/O/I 全量逐端口和外部三入口未验证。"
+        "N/O/I 全量逐端口和外部三入口未验证。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/AGENT_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -977,13 +2016,1308 @@
         {
           "path": "test/agent-flow-native-publication-route.test.ts",
           "name": "external root receipt is materialization, not a fresh model run still verifies the actual persisted fixed asset version before claiming success"
+        },
+        {
+          "path": "test/af-stage-workspace-pelican-build.test.ts",
+          "name": "D0 pelican-01: actual validate → compile → propose → renderer apply/save → host confirm; reopen has 5 stages/3 private tools/9 wires"
+        },
+        {
+          "path": "test/af-stage-workspace-pelican-initial.test.ts",
+          "name": "D0 initial run: a human task, three explicitly scoped agents, one collaborative gate, three actual receipts, and a text-only all-join"
+        },
+        {
+          "path": "test/flow-workspace-context.test.ts",
+          "name": "workspace context scope and receiver projects only model fields and ≤4 complete same-branch successful pairs chronologically; omits notes/forks"
+        },
+        {
+          "path": "test/flow-workspace-context.test.ts",
+          "name": "workspace context scope and receiver rejects missing/misbound grants, modified fixed source, explicit unavailable pairs and implicit ancestors"
+        },
+        {
+          "path": "test/flow-workspace-discussion-host.test.ts",
+          "name": "real SQLite branches + actual workspace SDK loopback, synthetic local consent only production factory keeps preparation binding private, refuses missing plan, revoked access and rebound graph without sends"
+        },
+        {
+          "path": "test/flow-workspace-discussion-host.test.ts",
+          "name": "real SQLite branches + actual workspace SDK loopback, synthetic local consent only never inherits sending; approved branch A continues, fork B stays isolated, strict mode emits no automatic history"
+        },
+        {
+          "path": "test/flow-workspace-lifecycle.test.ts",
+          "name": "D1 lifecycle and actual workspace main host feature is project-opt-in, strict DTO does not accept role/permissions, inactive or revoked is denied on every access"
+        },
+        {
+          "path": "test/flow-workspace-lifecycle.test.ts",
+          "name": "D1 lifecycle and actual workspace main host project clone, portable zip + import omit private rows/grants; actual deletion drops originals without affecting neighbor"
+        },
+        {
+          "path": "test/flow-workspace-native-confirm.test.ts",
+          "name": "native consent lifecycle (synthetic window, not human approval) times out and aborts the native dialog; a subsequent affirmative result cannot revive permission"
+        },
+        {
+          "path": "test/flow-workspace-native-confirm.test.ts",
+          "name": "native consent lifecycle (synthetic window, not human approval) declines on navigation, hidden or replaced windows, invalid frame/URL, process crash and dismissal"
+        },
+        {
+          "path": "test/flow-workspace-store.test.ts",
+          "name": "D1 stage workspace open without write, then save atomically, retry same key, reject stale/conflicting writes"
+        },
+        {
+          "path": "test/flow-workspace-store.test.ts",
+          "name": "D1 stage workspace scopes identity to project and actual node; metadata-only reader never receives input/draft"
+        },
+        {
+          "path": "test/flow-workspace-ui.test.tsx",
+          "name": "Agent Flow stage workspace UI receipts does not mark dirty text saved before the matching durable reply; a newer edit survives an older reply"
+        },
+        {
+          "path": "test/flow-workspace-ui.test.tsx",
+          "name": "Agent Flow stage workspace UI receipts rejects close/navigation after a conflict and keeps both drafts; never retries without a choice"
+        },
+        {
+          "path": "test/flow-workspace-wire.test.ts",
+          "name": "workspace discussion at final serialized provider boundary measures without network and sends only the exact provider envelope at N−1/N/N+1"
+        },
+        {
+          "path": "test/flow-workspace-wire.test.ts",
+          "name": "workspace discussion at final serialized provider boundary charges the real GLM rewrite in the final UTF-8 envelope, not just the device draft"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and A"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and afterA"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and afterB"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and afterProjection"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and race"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and history"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and current_gate"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and json_contract"
+        },
+        {
+          "path": "test/flow-revision-projection-cas.test.ts",
+          "name": "D4 synchronous exact projection CAS updates only exact old, and idempotently acknowledges exact new"
+        },
+        {
+          "path": "test/flow-revision-projection-cas.test.ts",
+          "name": "D4 synchronous exact projection CAS rejects an independent edit even if prior task/ref are unchanged"
+        },
+        {
+          "path": "test/flow-revision-projection-cas.test.ts",
+          "name": "D4 synchronous exact projection CAS rejects forged new same-task same-ref output and unsuccessful node run"
+        },
+        {
+          "path": "test/flow-stage-revision-ui.test.ts",
+          "name": "D4 renderer only acts on matching typed ports/receipts D1 only and partial D4 are not adopt capability; history requires both distinct methods"
+        },
+        {
+          "path": "test/flow-stage-revision-ui.test.ts",
+          "name": "D4 renderer only acts on matching typed ports/receipts wrong stage, original intent or unrecognized decision route is not success"
+        },
+        {
+          "path": "test/flow-stage-revision-ui.test.ts",
+          "name": "D4 renderer only acts on matching typed ports/receipts keeps text literal and JSON types visible; two deliberate previews have different operation identity"
+        },
+        {
+          "path": "test/flow-stage-revision-ui.test.ts",
+          "name": "D4 renderer only acts on matching typed ports/receipts a saved-but-conflicting projection is distinct from a draft conflict or an invalid draft"
+        },
+        {
+          "path": "test/agent-flow-assets.test.ts",
+          "name": "D4 current output vs immutable history retained stale canvas has no live submission/preview/output while the exact historical receipt is readable"
+        },
+        {
+          "path": "test/agent-flow-assets.test.ts",
+          "name": "D4 current output vs immutable history a formally accepted version is fixed-readable before projection, but the canvas current view is blocked until ack"
+        },
+        {
+          "path": "test/agent-flow-assets.test.ts",
+          "name": "D4 current output vs immutable history D4 provisional ref visibility follows exact phase, existingGate=false"
+        },
+        {
+          "path": "test/agent-flow-assets.test.ts",
+          "name": "D4 current output vs immutable history D4 provisional ref visibility follows exact phase, existingGate=true"
+        },
+        {
+          "path": "test/agent-flow-workbench-projection.test.ts",
+          "name": "manual revision workbench binding keeps the prior official identity until B; a newer provisional task cannot appear as current"
+        },
+        {
+          "path": "test/host-scoped-flow-stage.test.ts",
+          "name": "scoped Agent output binds logical port to exact original physical version refuses retained historical source on an otherwise valid scoped edge before resolving it"
+        },
+        {
+          "path": "test/flow-stage-revision-saved-authority.test.ts",
+          "name": "D4 authoritative saved projection accepts exact main file with committed matching SQLite version after reopen"
+        },
+        {
+          "path": "test/flow-stage-revision-saved-authority.test.ts",
+          "name": "D4 authoritative saved projection does not acknowledge an exact projected backup when primary is invalid or missing"
+        },
+        {
+          "path": "test/flow-stage-revision-saved-authority.test.ts",
+          "name": "D4 authoritative saved projection rejects exact primary whose SQLite graph version has not committed"
+        },
+        {
+          "path": "test/flow-stage-revision-saved-authority.test.ts",
+          "name": "D4 authoritative saved projection rejects a pending batch journal and an active project writer even if bytes match"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor D2: historical replies never overwrite the current task or output"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor uses a fact-only reconcile for blocked and uncertain waits, with restoration only on an explicit action"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor persists human wait as task metadata without projecting a success or a business result"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor continues the existing wait through main and exposes only declared successful output ports"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor propagates scoped workflow cancellation once while its request is pending (continue=false)"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor propagates scoped workflow cancellation once while its request is pending (continue=true)"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor rejects invalid config without invoking a model or interpreting its contents"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor explicit decision resume cannot turn into a new start if waiting metadata changed"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor explicit decision resume pins exact task and revision even if workflow shares the old run ID"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "Agent shares the registered node executor projects guarded dispatch continuation through the normal executor without an adoption claim"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "H06 card rerun cannot approve candidates with a generic marker"
+        },
+        {
+          "path": "test/agent-flow-agent-executor.test.ts",
+          "name": "D7: selected method executes through the ordinary node gateway as a fresh, pinned start, never a continue, even at a human wait"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxSteps=0 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxSteps=1 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxSteps=64 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxSteps=65 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxParallelTasks=0 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxParallelTasks=1 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxParallelTasks=4 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "CFG-04 config admission boundaries (schema layer) maxParallelTasks=5 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "REV-07 manual rework admission boundaries (schema layer) maxReworks=0 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "REV-07 manual rework admission boundaries (schema layer) maxReworks=1 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "REV-07 manual rework admission boundaries (schema layer) maxReworks=10 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "REV-07 manual rework admission boundaries (schema layer) maxReworks=11 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission sequential steps=1 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission sequential steps=8 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission sequential steps=9 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission parallel branches=1 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission parallel branches=2 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission parallel branches=8 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-04 bounded topology admission parallel branches=9 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission capability=text-template@1"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission capability=video@7"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission capability=image-gen@3"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission capability=image-edit@2"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission capability=speech@4"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission capability=tts@4"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission builder maxReworks=0 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission builder maxReworks=3 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "BLD-06 builder review admission builder maxReworks=4 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-02 same-version content immutability deduplicates identical content and retains the original binding after a conflicting import"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission resource character length=32768"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission resource character length=32769"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission total ASCII package characters=131071"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission total ASCII package characters=131072"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission total ASCII package characters=131073"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission total UTF-8 bytes=131071"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission total UTF-8 bytes=131072"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission total UTF-8 bytes=131073"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission resources=16 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission resources=17 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission instruction length=32768"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission instruction length=32769"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission rejects UTF-8 byte overflow although character limits pass, leaving no rows"
+        },
+        {
+          "path": "test/agent-flow-plan-boundaries.test.ts",
+          "name": "SKL-08 atomic Skill capacity and UTF-8 admission rejects duplicate required tools without a partial library entry"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission bytes=20971519 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission bytes=20971520 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission bytes=20971521 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission bytes=0 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission MIME=image/png"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission MIME=image/jpeg"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission MIME=image/webp"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission MIME=image/svg+xml"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-01 image evidence size and format admission MIME=text/plain"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries duration=59000 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries duration=60000 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries duration=61000 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries rate=16000 channels=1 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries rate=44100 channels=1 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries rate=16000 channels=2 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-02 normalized audio evidence boundaries rate=48000 channels=2 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission accepts four strictly ordered timestamps inside the fixed video"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission rejects three frames"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission rejects five frames"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission rejects reversed frames"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission rejects duplicate frames"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission rejects end-exclusive frames"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-03 four-frame evidence admission rejects negative frames"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence accepts an accurately represented delayed audio track"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence rejects inconsistent offset"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence rejects inconsistent end-delta"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence rejects inconsistent unordered"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence rejects inconsistent frame-end"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence rejects an end timestamp inconsistent with audio start plus duration even if end-delta agrees"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence frame count=3 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence frame count=4 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence frame count=6000 accepted=true"
+        },
+        {
+          "path": "test/agent-flow-plan-media-boundaries.test.ts",
+          "name": "MED-04 internally consistent audio/video evidence frame count=6001 accepted=false"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue requires expectedTaskId"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue requires expectedWaitRevision"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue requires eventId"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue accepts complete explicit identity"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup reconcile requires expectedTaskId"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup reconcile requires expectedWaitRevision"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup reconcile requires eventId"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup reconcile accepts complete explicit identity"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup restore requires expectedTaskId"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup restore requires expectedWaitRevision"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup restore requires eventId"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup restore accepts complete explicit identity"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue rejects wait revision 0"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue rejects wait revision -1"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "HUM-03 request identity validation before task lookup continue rejects wait revision 1.5"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation identifier length=128"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation identifier length=129"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation feedback characters=4096"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation feedback characters=4097"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation selected output count=128"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation selected output count=129"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation rejects duplicate output selection"
+        },
+        {
+          "path": "test/agent-flow-plan-request-boundaries.test.ts",
+          "name": "SEC-02 bounded collaboration input validation rejects an undeclared nested permission payload"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-07 configured limit 0 enforces 0 reworks without duplicate charges"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-07 configured limit 1 enforces 1 reworks without duplicate charges"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-07 configured limit 10 enforces 3 reworks without duplicate charges"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-03 invalidates authoritative approval after rules-version changes before a second model request"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-03 invalidates authoritative approval after criteria changes before a second model request"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-03 invalidates authoritative approval after source-port changes before a second model request"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-03 invalidates authoritative approval after source-node changes before a second model request"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-03 invalidates authoritative approval after asset-version changes before a second model request"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework only cancels the matching review request and never commits a late verdict"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-05 times out an unresponsive review without persisting a verdict or releasing its gate"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework reviews materialized fixed assets through their actual canvas port while retaining original provenance"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework only releases a saved authoritative approval; projects and submits one report and feedback"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework rejects forged reports, changed versions, criteria, bindings and technical failure"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-04 rejects a public report with a foreign reviewId"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-04 rejects a public report with a foreign cycleId"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework REV-04 rejects a public report with a foreign reviewNodeId"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework binds negative quality to success and limits initial review plus configured reworks without duplicate consumption"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework stop policy prevents an implicit new round; input edits during model response and invalid issue identities fail closed"
+        },
+        {
+          "path": "test/d45-private-adoption.test.ts",
+          "name": "D4 synthetic real SQLite/SDK role revision and withdrawal"
+        },
+        {
+          "path": "test/flow-context-budget-ui.test.tsx",
+          "name": "counts retained bytes, UTF-8 and JSON escaping; disables +1, admits exact budget with the observed wait"
+        },
+        {
+          "path": "test/flow-method-overview.test.tsx",
+          "name": "D7: reachable saved-method choices use a version-bound dialog; dismissing does not run, publish or create a graph; stale/failed reads cannot run"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 real immutable definition to isolated target preview private source content and IDs do not appear in exported reusable structure"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 real immutable definition to isolated target preview new host namespace and graph, exact replay, cancellation leaves disk and runs unchanged"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 real immutable definition to isolated target preview missing binding, old model, active project, incorrect digest and forged metadata fail before any proposal"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 real immutable definition to isolated target preview materialized source carriers need a separate portable contract"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 versioned text-only method new project keeps a same-named existing shape; V2 definition does not mutate export of V1"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 installed method host and common external access service desktop main-frame export/inspect/import match the registry output; target catalog metadata has no secrets and preview never edits canvas"
+        },
+        {
+          "path": "test/flow-method-reuse.test.ts",
+          "name": "D7 installed method host and common external access service exports only the saved version; requires real target catalog pins for imports; valid import saves only a preview"
+        },
+        {
+          "path": "test/flow-method-start.test.ts",
+          "name": "starts two independent pinned runs on same saved graph, historical replay never rebuilds or dispatches again"
+        },
+        {
+          "path": "test/flow-method-start.test.ts",
+          "name": "holds a real SQLite writer reservation from final build pin check through scope creation and releases it before dispatch"
+        },
+        {
+          "path": "test/flow-method-start.test.ts",
+          "name": "a published project-version change after initial method selection rejects the start without reconciling, ledger or scope writes"
+        },
+        {
+          "path": "test/flow-method-start.test.ts",
+          "name": "a genuine unfinished batch journal appearing after the method selection refuses admission without reconciling either primary or backup"
+        },
+        {
+          "path": "test/flow-method-start.test.ts",
+          "name": "feature-off blocks new method starts/replays without hiding history or disabling the ordinary legacy coordinator start"
+        },
+        {
+          "path": "test/flow-method-transfer-ui.test.tsx",
+          "name": "previews the exact export, requires local re-binding, only proposes; changing the project discards source data and input"
+        },
+        {
+          "path": "test/flow-rework-reset-regression.test.ts",
+          "name": "explicit rework keeps the old review and draft as history, not current delivery invalidates the human-task approval until authorized evidence is renewed"
+        },
+        {
+          "path": "test/flow-rework-reset-regression.test.ts",
+          "name": "explicit rework keeps the old review and draft as history, not current delivery invalidates the processor approval until authorized evidence is renewed"
+        },
+        {
+          "path": "test/flow-rework-reset-regression.test.ts",
+          "name": "explicit rework keeps the old review and draft as history, not current delivery only retires the exact legacy archive match for idle cards"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP uses only the authorized intact text version and replays only this request"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP uses only the authorized intact json version and replays only this request"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP measures final vendor-rewritten bytes: exact limit passes; one byte less or unpaired transport emits no request"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks released before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks bad-revision before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks different-task before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks same-value-mismatched-version before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks stale-coordinator before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks pinned-override before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks multiple-versions before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks stale-projection before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP blocks no-input-budget before resolving a model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP fails closed if the canvas is changed while selecting the SDK model"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "bounded review: compiled graph → SQLite → actual SDK → loopback HTTP does not save a result after the authoritative source changed in flight"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "review and professional graph admission requires exactly one full, required model selector and no implicit subject or conditional route"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "review and professional graph admission rejects rework requests which would broadcast feedback to multiple tools"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "review and professional graph admission preflights the final SDK request ceiling for agent"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "review and professional graph admission preflights the final SDK request ceiling for review"
+        },
+        {
+          "path": "test/flow-scoped-review.test.ts",
+          "name": "review and professional graph admission requires exactly one declared and required storyboardFacts JSON model projection"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant accepts only an exact unexpired scope, source and trusted quote"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects revision pending before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects not projected before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects not blocked before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects owned by another run before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects active parent before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects same refresh busy before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects pending/unknown command before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects active review before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects active affected child before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects manual count exhausted before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects compute budget exhausted before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects time elapsed before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects cost unknown before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects quote expired before any effect"
+        },
+        {
+          "path": "test/flow-selective-refresh-admission-preflight.test.ts",
+          "name": "D5 pure admission preflight, no persisted grant rejects expired preview and altered scope/materials/fee/identity; waiting never creates a grant"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control human-task must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control collaborative must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control loop must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control human-open-loss must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control human-submit-loss must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-reject must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-revoke must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-wire-revoke must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-response-loss must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-rework-accept must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-rework-exhausted must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-rework-revoked must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-rework-prior-budget must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-rework-positive-cost must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-control-scopes.test.ts",
+          "name": "D5 actual selected control review-rework-lost must create a new scoped decision/round, never re-use old output"
+        },
+        {
+          "path": "test/flow-selective-refresh-dual.test.ts",
+          "name": "D5 E20 real dual exits refresh chosen final + necessary board; alternate stays historical"
+        },
+        {
+          "path": "test/flow-selective-refresh-expanded.test.ts",
+          "name": "D5 expanded real scope processor uses only current fixed role after separate adoption and refresh"
+        },
+        {
+          "path": "test/flow-selective-refresh-expanded.test.ts",
+          "name": "D5 expanded real scope agent uses only current fixed role after separate adoption and refresh"
+        },
+        {
+          "path": "test/flow-selective-refresh-expanded.test.ts",
+          "name": "D5 actual agent per-effect guard: revoke leaves old delivery stale and never sends another tool"
+        },
+        {
+          "path": "test/flow-selective-refresh-expanded.test.ts",
+          "name": "D5 actual agent per-effect guard: repeat-tool leaves old delivery stale and never sends another tool"
+        },
+        {
+          "path": "test/flow-selective-refresh-frame.test.ts",
+          "name": "trusted main document and canvas attachment generation fence wave authority across same-project reopen or navigation"
+        },
+        {
+          "path": "test/flow-selective-refresh-native-quote.test.ts",
+          "name": "real deterministic catalog class only; no fake remote price binds a reproducible zero upper bound to exact saved processor config and closure"
+        },
+        {
+          "path": "test/flow-selective-refresh-native-quote.test.ts",
+          "name": "real deterministic catalog class only; no fake remote price only an exact structured local built-in may replace the legacy ID, never a composite, remote, changed version or ambiguous declaration"
+        },
+        {
+          "path": "test/flow-selective-refresh-native-quote.test.ts",
+          "name": "real deterministic catalog class only; no fake remote price a mixed paid model, forged capability, missing saved proof or mismatched version cannot obtain synthetic zero"
+        },
+        {
+          "path": "test/flow-selective-refresh-native-quote.test.ts",
+          "name": "uses one owner and default cancel for all exact scope and cost pages; navigation denies any late click"
+        },
+        {
+          "path": "test/flow-selective-refresh-native-quote.test.ts",
+          "name": "only a single host-proven actual C4 pure-text scope may obtain zero model fees"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant uses the validated D0 five-stage graph; exposes no private tool as business stage"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant selects only left and its missing prerequisite, never the unselected right"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant refuses missing non-stale predecessor; never fabricates a missing current delivery"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant all join requires any stale non-dead input and does not expose old values"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant any join with one already valid source does not rerun the other stale source"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant any join with two missing branches asks which branch, not two silent model requests"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant rejects a scope expanded by re-evaluation instead of starting an unapproved stage"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant conditions and otherwise sibling refs enlarge impact, but actual dead route never dispatches"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant a stale condition cannot be used to assert that a formerly dead otherwise branch is still dead"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant does not use a stale verified execution skip to satisfy an any join"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant uses a review gate as explicit dependency; stale passed fact never authorizes downstream"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant approves a loop as one bounded component without bypassing existing round routing"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant fixed order preserves suffix semantics and uses physical IDs after mapping the stage key"
+        },
+        {
+          "path": "test/flow-selective-refresh-preflight.test.ts",
+          "name": "D5 scope calculation — isolated preflight, not an execution grant rejects private, unknown, duplicated, empty and already-current selected IDs"
+        },
+        {
+          "path": "test/flow-selective-refresh-ui.test.ts",
+          "name": "D5 strict renderer read and intent only an exact selected scope, necessary prerequisites and verified quote may be reviewed"
+        },
+        {
+          "path": "test/flow-selective-refresh-ui.test.ts",
+          "name": "D5 strict renderer read and intent a partial result never pretends the retained stale work completed or accepts an unrelated operation"
+        },
+        {
+          "path": "test/flow-selective-refresh-ui.test.ts",
+          "name": "D5 strict renderer read and intent discovery cannot move unrelated historical bindings into the selected scope"
+        },
+        {
+          "path": "test/flow-selective-refresh-ui.test.ts",
+          "name": "D5 strict renderer read and intent an admitted waiting scope retains proven historical rows without making them selectable"
+        },
+        {
+          "path": "test/flow-selective-refresh-ui.test.ts",
+          "name": "D5 strict renderer read and intent opaque locator only, exact scope and no silent overwrite; human wait compares all three fields"
+        },
+        {
+          "path": "test/flow-selective-refresh.test.ts",
+          "name": "D5 U09/U10 real text board-only refresh; committed response loss=false"
+        },
+        {
+          "path": "test/flow-selective-refresh.test.ts",
+          "name": "D5 U09/U10 real text board-only refresh; committed response loss=true"
+        },
+        {
+          "path": "test/flow-stage-rework.test.ts",
+          "name": "AF-05 stage delivery acceptance + local rework 完成后持久化阶段交付验收记录（绑定产物/定义修订）"
+        },
+        {
+          "path": "test/flow-stage-rework.test.ts",
+          "name": "AF-05 stage delivery acceptance + local rework 局部返工最后阶段：上游不重跑，仅下游重跑；旧交付入历史"
+        },
+        {
+          "path": "test/flow-stage-rework.test.ts",
+          "name": "AF-05 stage delivery acceptance + local rework 返工轮次有界（上限 10）"
+        },
+        {
+          "path": "test/flow-stage-rework.test.ts",
+          "name": "AF-05 stage delivery acceptance + local rework 未知阶段拒绝返工"
+        },
+        {
+          "path": "test/flow-stage-rework.test.ts",
+          "name": "AF-05 stage delivery acceptance + local rework C：影响预览列出将重跑阶段与将作废交付，且不修改任何运行事实"
+        },
+        {
+          "path": "test/flow-stage-rework.test.ts",
+          "name": "AF-05 stage delivery acceptance + local rework C：预算耗尽时预览如实标记不可返工并给稳定原因"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 P 图比例 auto 提交 9:16，落盘针对自动画幅保留原图比例"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 P 图比例 1:1 提交 1:1，落盘针对自动画幅保留原图比例"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 文生图：提交体只带文档化字段（比例串 size、分辨率、透明背景），轮询完成后下载落盘"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 图生图全程使用桌面网络：本地图先上传换 URL；任务回显参考图不会被误当结果"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 任务失败时抛出带供应商原始信息的错误"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 ToAPIS 直接返回图片 URL 时免轮询直接落盘"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers toapis-task 驱动 兼容 task_id 字段与 SUCCESS 大写状态"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openrouter-chat 驱动 chat 提交带 modalities 与内联参考图；data URL 结果解码落盘"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） 兼容 URL 结果并下载入库，带参考图：false"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） 兼容 URL 结果并下载入库，带参考图：true"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） URL 结果下载失败时记录阶段，不重复发起生成或保存图片"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） 兼容中转的 gpt-image-2.6 带参考图时直接提交 Images Edits"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） P 图真实 SDK multipart: 'explicit relay ratio overrides source'"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） P 图真实 SDK multipart: 'auto relay ratio follows supported so…'"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） P 图真实 SDK multipart: 'auto with no source size omits both f…'"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） P 图真实 SDK multipart: 'explicit pixel size suppresses auto f…'"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） P 图真实 SDK multipart: 'official auto framing uses supported …'"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） 中转站兼容请求按能力表等待 10 分钟后中止，SDK 不重复提交"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） 已收到 HTTP 200 后连接中断，返回明确的响应中断错误"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） OpenAI 官方：只固定带 quality=low，不发 aspectRatio 与 resolution"
+        },
+        {
+          "path": "test/image-gateway-drivers.test.ts",
+          "name": "image gateway drivers openai-images 驱动（AI SDK 兼容路径） relay 中转站：维持旧行为，仅透传 aspectRatio，不带新字段"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations preflights the real D0 graph with the real validate and compile; emits source paths without reading any private data"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations rejects excess maxSteps"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations rejects excess maxParallelTasks"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations rejects excess maxActiveMs"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations requires target-project specialist and processing bindings; does not insert default"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations rejects disallowed capabilities, including private carriers not visible as business stages"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations rejects cross-stage selector and unmatched port through shared graph admission"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 constrained IR, no provider/writes/authorizations rejects unbounded loop"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D7 remap primitive (inputs are already sanitized, not a serializer) remaps identities, edges, selector carriers and owned allowlists; unchanged source; real recompile verifies the derived controls"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D7 remap primitive (inputs are already sanitized, not a serializer) preserves complete nested control references without rewriting arbitrary text that happens to equal an ID"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D7 remap primitive (inputs are already sanitized, not a serializer) rejects repeated IDs, occupied target shapes and unknown origins"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D7 sanitized pre-export inventory (not a full portable definition) never forwards source goal, draft, personal paths, model bindings, raw configs, identities, method prose or unknown method IDs"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 deterministic intention, only the covered reusable recipes exact author goal -> five stable steps, no generated media; the script and role are genuinely collaborative"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 deterministic intention, only the covered reusable recipes changing role to a human-authored output changes its kind, keeps labeled input and does not mutate prior intent"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 deterministic intention, only the covered reusable recipes declines ambiguous requests without swallowing new instructions or guessing a template"
+        },
+        {
+          "path": "test/method-preflight-contract.test.ts",
+          "name": "D6 deterministic intention, only the covered reusable recipes also offers a two-step text-only recipe"
+        },
+        {
+          "path": "test/stage-published-migration-lineage.test.ts",
+          "name": "keeps published M53 external media evidence intact across M54/M55 stage migrations"
+        },
+        {
+          "path": "test/stage-published-migration-lineage.test.ts",
+          "name": "refuses an old conflicting Agent Flow QA preview schema without mutating its data or version"
+        },
+        {
+          "path": "test/stage-published-migration-lineage.test.ts",
+          "name": "applies M56 once after published M53 and M54/M55, rolls back a partially created table and preserves prior evidence"
+        },
+        {
+          "path": "test/stage-published-migration-lineage.test.ts",
+          "name": "rejects both prematurely stamped authority table and missing M56 table without mutation"
+        },
+        {
+          "path": "test/flow-plan-feature-scope.test.tsx",
+          "name": "a closed project, reopened scope, or late feature reply cannot reveal the plan controls"
+        },
+        {
+          "path": "test/flow-method-feature-scope.test.tsx",
+          "name": "D7: closed cannot expose method transfer"
+        },
+        {
+          "path": "test/flow-method-feature-scope.test.tsx",
+          "name": "D7: reopened cannot expose method transfer"
+        },
+        {
+          "path": "test/flow-method-feature-scope.test.tsx",
+          "name": "D7: late reply cannot expose method transfer"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
-        "真人决定与 E4/E6/E7 全路径仍开放。"
+        "真人决定与 E4/E6/E7 全路径仍开放。",
+        "D0–D3 此处仅映射同源自动化/合成宿主；不会替代受信原生桌面外部链路、真实人工决策或 D4–D8。",
+        "D4 新增具名测试为同源单元、真实临时数据库/SDK及受控合成宿主；不替代原生 GUI/CLI/MCP 业务闭环、真人批准、真实供应商或 D5–D8，未覆盖的逐行验收仍开放。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -1381,7 +3715,7 @@
         "E2/E5 三入口、历史版本差异与重开仍需逐行核验。",
         "新增 V07 物理拒绝证明、固定绑定投影/独立编辑、精确保存次数和失败控制仅以本候选真实命名回归为依据；适用的原生 Windows GUI/CLI/MCP、完整逐行清单及真人审批仍独立验证，不能凭旧候选或同进程单元签收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_UI_STANDARD.md": {
       "implementation": "partial",
@@ -1416,15 +3750,452 @@
         {
           "path": "test/video-transform.test.ts",
           "name": "视频处理执行器 提音执行器透传 v2 配置（format + sampleRate）给 IPC"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "节点悬浮命中几何稳定 精确指针悬浮仅改变描边阴影，不平移整张卡片或反向移动真实端口"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "节点与画布滚轮路由 画布捕获滚轮并交给统一路由，节点正文不自行注册竞争监听器"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光 空闲态使用节点色；类型色通过描边和柔光表达，不使用磨砂材质"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光 连接点跟随节点/来源颜色，正式连线也沿用来源节点颜色"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光 默认每个方向显示一个点，同类型合并而不同类型分别均分节点高度"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光 用户声明的动态端口不并入同类型共享锚点，各自独立且始终渲染"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光 可见圆点和透明命中区都扩大，锚点元素尺寸仍由 edge-geometry 统一"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "画布连线宽度与流动段比例 正式连线使用渐隐光束，拖线预览保留 1/6 路径长度流动段"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.2 媒体预览一律白底 + 可见边框 .node-media 材质只在 ui-foundation.css 权威声明为白底 + 边框"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.2 媒体预览一律白底 + 可见边框 app.css 只保留 .node-media 布局，不再重复声明背景（防止层叠打架）"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.2 媒体预览一律白底 + 可见边框 结果缩略图、拆图预览、全屏图片预览都是白底"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.3 运行按钮常驻，不可用时置灰 运行按钮不再被 selected 门控"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.3 运行按钮常驻，不可用时置灰 置灰有明确的视觉态，且原因来自契约 readiness"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.4 无必要提示语 已连线但无值的输入整条不渲染，画布上不再有「等待上游输出」"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.4 无必要提示语 音频资产节点的说明段与视频节点的「AI 生成」小字已删除"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.5 媒体后续动作按钮只放文字 图片节点后续按钮无图标且包含 P图"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.5 媒体后续动作按钮只放文字 视频节点操作只保留抽帧 / 视频截取，人声提取由视频操作处理"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.5 媒体后续动作按钮只放文字 视频节点不再保留私有操作条材质，图片与视频共用同一条公共样式"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "视频生成卡片：两种入口、真实素材角色、分组框不套外框 只展示多参考和首尾帧；能力错误不占据触发器，未就绪与超限可见且禁止提交"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "视频生成卡片：两种入口、真实素材角色、分组框不套外框 生成面板不再套外框，提示词分组吃掉剩余高度、与主按钮保持规范 8px"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.6 悬浮全貌统一在上方 浮层向上展开，空间不足压缩高度而不是翻到下方"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.7 命名统一 左侧面板与节点同名：不再维护第二份名字表"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.7 命名统一 spec label 使用新名字"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.7 命名统一 图片资产节点不再显示格式/来源徽标"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.7 命名统一 资产空态只保留资产名称和导入操作，不复述导入后无需运行"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.8 拆图节点布局与追溯线颜色 行/列/面积是一行 flex，序号圆点行高归零"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.8 拆图节点布局与追溯线颜色 追溯线颜色跟随被产出资产类型，而不是集合端口的 json 紫"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.11 代码/JSON 节点：契约因果可见，教学句清零 代码节点不再解释\"AI 不在这里生成代码\"这类非功能说明"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.11 代码/JSON 节点：契约因果可见，教学句清零 代码节点只保留输入参数/输出参数两段，不再出现顶部 input 变量行"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.11 代码/JSON 节点：契约因果可见，教学句清零 JSON 节点空态不渲染状态徽标，合法时给出结构规模"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.11 代码/JSON 节点：契约因果可见，教学句清零 JSON 报错必须定位到行列，完整原因留给 tooltip 而不是笼统\"格式有误\""
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "2026-11-02 JSON 节点：空态无空横线，编辑态改成暗色字段 空态不再渲染只有描边的空工具栏（主按钮上方那道横线）"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "2026-11-02 JSON 节点：空态无空横线，编辑态改成暗色字段 编辑态与文本节点同构（双击进入、填满正文、底部保存），但用暗色字段而不是白底"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.12 处理/结构数据节点：只留真会改变行为的控件 处理节点删掉了不起作用的变量名输入：端口即变量，改名不改连线"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.12 处理/结构数据节点：只留真会改变行为的控件 处理节点按输入类型约束字段提取，并呈现真实输出"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.12 处理/结构数据节点：只留真会改变行为的控件 结构数据节点不再堆提示卡片，只保留 Schema 与正文"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.10 端口可发现性：可落点有环、有名称，且校验不放宽 节点颜色呼吸扩散效果挂载到实际端口，保留无障碍名称且不弹悬浮提示"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.10 端口可发现性：可落点有环、有名称，且校验不放宽 可落点用类型色区分于普通 hover；不兼容端口另给禁止光标"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.10 端口可发现性：可落点有环、有名称，且校验不放宽 端口无障碍名称走 portHint 单一入口，类型不再输出英文裸串"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.10 端口可发现性：可落点有环、有名称，且校验不放宽 可发现性不替换校验：拒绝连线仍然给出原因"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 文本拼接分隔符是 $$$ 且不插入空行 共享层是唯一真值，渲染层不再自带第二份实现"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.13 AI 处理 / 对话：把执行器分支映射成端口与连线状态 输出模式各自绑定唯一真实输出端口，卡片只保留端口状态"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.13 AI 处理 / 对话：把执行器分支映射成端口与连线状态 输入/输出状态由端口与契约呈现，卡片不重复打印计数或等待提示"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.13 AI 处理 / 对话：把执行器分支映射成端口与连线状态 对话节点卡片不展示底部统计说明、端口提示或跳过条件"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.13 AI 处理 / 对话：把执行器分支映射成端口与连线状态 循环节点只保留配置与运行按钮，不再打印数据流教学句"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.32 AI 节点详情与可关闭浮层 AI 处理和对话均向通用详情注册设置页，端口契约仍是唯一输出解释"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 §16.32 AI 节点详情与可关闭浮层 详情侧栏、聊天弹窗均可通过面板外区域或关闭按钮收起"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.15 语音节点：控件只在所选后端真会发送该字段时才呈现 音色克隆只呈现 MiniMax 参数"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.15 语音节点：控件只在所选后端真会发送该字段时才呈现 格式的取值域只有一份真值，新建节点默认走云端"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.15 语音节点：控件只在所选后端真会发送该字段时才呈现 音色设计按 MiniMax 供应商选择，试听文本是必填字段"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.15 语音节点：控件只在所选后端真会发送该字段时才呈现 只有火山方舟 1.5 支持声音设计，换模型后残留的模式不会污染朗读界面"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.15 语音节点：控件只在所选后端真会发送该字段时才呈现 语音合成控件完整；供应商说明移入输入输出，读音规则示例保留在默认配置"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 抽帧/视频截取/截音频把 in-video 连线数当运行判据，两种视图都印"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 视频操作在同一节点内提取人声，不再创建独立人声分离节点"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 人声分离空态改成陈述事实，不再命令用户去连线"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 语音复刻只要求参考语音，不要求朗读文本"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 剧本节点说明执行器的两个分支，不再否认自己能做 AI 拆解"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 @图片 不截断已连素材，超限按模型显式拦截，不写死 4 张"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 导入素材的每种落空都要留下提示，取消选择除外"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡片自己的历史结果 媒体 / 语音连线状态配色是通用类，不再各节点族复制一份"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体呈现参数 格式与采样率隐藏并固定为供应商默认值，火山的其他 1.0 参数仍显示"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体呈现参数 显示可选参考音频与 1.0 参数，不要求旧版 AppID / 集群"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体呈现参数 火山端口接文本和参考音频，MiniMax 音色档案只接到 MiniMax"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体呈现参数 网关使用 /api/v3/tts/create、X-Api-Key 和文档字段"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.20 文档解析：PDF 交给 pdf.js，可解析格式只有一份清单 导入判定与节点展示共用 BINARY_DOC_EXTS，不再各写一份扩展名"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.20 文档解析：PDF 交给 pdf.js，可解析格式只有一份清单 旧版二进制格式仍不解析，\"不解析\"分支保持可达"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.20 文档解析：PDF 交给 pdf.js，可解析格式只有一份清单 PDF 抽取不读系统字体，抽完即释放 loadingTask"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.20 文档解析：PDF 交给 pdf.js，可解析格式只有一份清单 多页 PDF 与 PPT 同构：页码按原始页序标注，空页不顶错位"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.22 文本节点空态可发现，分镜保留取数来源 文本节点呈现用户正文或空态编辑入口，不显示连线或批量视角提示"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.22 文本节点空态可发现，分镜保留取数来源 分镜板按真实连线给出取数来源（in-json / in-text）"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.22 文本节点空态可发现，分镜保留取数来源 覆盖用户手改镜头这件事写在卡片上，旧的空态指令文案清零"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈现，缺输入结论按真实连线 执行器里那句「仅修改遮罩区域」的提示词只在遮罩真的发送时出现"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈现，缺输入结论按真实连线 画幅只有一份来源：选项取能力表，比例不再镜像进 size"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈现，缺输入结论按真实连线 缺输入结论只有一处实现，并按真实连线区分「未连线」与「无产出」"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈现，缺输入结论按真实连线 续跑的下游节点标题统一为「视频生成」"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.24 本地媒体产物只写人话：内部 ID、mime 与枚举不进文案 产物命名只有一个来源：mediaDisplayName + 各执行器的动作前缀"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.24 本地媒体产物只写人话：内部 ID、mime 与枚举不进文案 执行器里的每个 local: 引擎 ID 都在 UI 侧登记了人话标签"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.24 本地媒体产物只写人话：内部 ID、mime 与枚举不进文案 来源标签只有一个出口，未登记的 local ID 也不外泄"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.24 本地媒体产物只写人话：内部 ID、mime 与枚举不进文案 本地执行器的提示词里没有 mediaId 与内部枚举"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.24 本地媒体产物只写人话：内部 ID、mime 与枚举不进文案 裁剪工作台显示原图名，重新裁剪入口指向「设置」而不是「运行」"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.24 本地媒体产物只写人话：内部 ID、mime 与枚举不进文案 试运行结果同样只写类型与来源名，不打印 mediaId"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.25 卡片与设置面板共享文档真值，禁止挂载时快照 配置读取只有一个响应式出口 useStoredNodeConfig"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.25 卡片与设置面板共享文档真值，禁止挂载时快照 任何节点面板都不许把 config 拷进只在挂载时取一次的 useState"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.25 卡片与设置面板共享文档真值，禁止挂载时快照 手势预览用可清除的 overlay，落库和抬手都必须交还文档"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.25 卡片与设置面板共享文档真值，禁止挂载时快照 真实浏览器门禁存在：卡片写入必须反映到面板，面板写入不得回退卡片"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.26 导入落空要有去向说明，输入上限等于引擎上限 单资产导入只剩一个出口，不再各自取第一个匹配项"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.26 导入落空要有去向说明，输入上限等于引擎上限 多出的文件说明去向并真的刷进素材库，取消选择保持静默"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.26 导入落空要有去向说明，输入上限等于引擎上限 拆分列数上限取自解析用的同一个函数"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.26 导入落空要有去向说明，输入上限等于引擎上限 真实浏览器门禁存在：多选导入的其余文件必须被交代"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.27 分镜板：解析只有一份，空态与非分镜正文分开说 卡片、执行器、编辑模型共用共享层解析，不再各写一份"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.27 分镜板：解析只有一份，空态与非分镜正文分开说 空卡片与「有正文但不是分镜」分开提示，执行器同样分路给原因"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.27 分镜板：解析只有一份，空态与非分镜正文分开说 永久为空的镜头缩略图连同假提示一起删除"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.27 分镜板：解析只有一份，空态与非分镜正文分开说 分镜工具条只保留直接操作，端口语义交给卡片端口与详情面板"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.27 浏览器门禁存在：逐镜编辑必须保住镜头额外字段 门禁已注册并断言 sound/camera 活过编辑与空态出口"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.30 文档真值节点：跳过运行不得静音输出，卡片要说清正文与连线的关系 契约声明 outputSource，缺省仍是 run：旧的「失败运行不暴露产物」语义一字未动"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.30 文档真值节点：跳过运行不得静音输出，卡片要说清正文与连线的关系 只有投影完全只读 props 的文本 / 资产节点才声明 document"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.30 文档真值节点：跳过运行不得静音输出，卡片要说清正文与连线的关系 文本卡片空态提供可发现的编辑入口，连线语义仍由契约处理"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.2 §16.30 文档真值节点：跳过运行不得静音输出，卡片要说清正文与连线的关系 资产节点的导入即生效由契约保障，空态不再重复说明，运行遮罩不承诺生成"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "2026-11-02 空模型引导统一身份块 各节点调用点不再传 presetIds"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "模型目录：已有连接可直接管理模型 不再把连接、模型和验证伪装成固定三步，已有连接直接显示模型操作"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "模型目录：已有连接可直接管理模型 删除模型会同时清除所有功能绑定与验证记录"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "v1.3 底部操作区持有 8px 留白 token、变量注入与 CSS 消费三层齐全，中间容器不得再叠加内边距"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "循环扇出对称分支与只读运行快照 分支以循环中心为轴对称均分，奇数项中间分支对齐循环"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "循环扇出对称分支与只读运行快照 快照卡内核仍是文本节点，按产出身份覆盖且固定默认档高度"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "循环扇出对称分支与只读运行快照 循环→分支溯源箭头只有绑定没有端口 meta，不进语义图且可随项目保存"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "循环扇出对称分支与只读运行快照 分支连线是串行链：快照卡隐藏自动溯源线，循环→AI处理→生图，生图→预览走产物溯源"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "循环扇出对称分支与只读运行快照 定义链抬到扇出上方让出中心行，重跑清理快照与溯源箭头"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "2026-11-19 用户裁决：连线不得改变节点原有的能力 生图提示词框始终可编辑：不因连接上游而只读，上游输入走顶部引用"
+        },
+        {
+          "path": "test/node-ui-decisions.test.ts",
+          "name": "2026-11-19 用户裁决：连线不得改变节点原有的能力 AI 处理通过公共栏显示引用，输出正文可原生选择"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "全节点 GUI 未重跑。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
-        "轨道静音/删除的实际 24×24px 命中区与 8px 间距、P 图原图/结果的真实显示须分别执行 test-browser-peripheral-audit 与 test-browser-node-visual-system；不把域模型或 CSS 单元测试记作真实桌面通过。"
+        "轨道静音/删除的实际 24×24px 命中区与 8px 间距、P 图原图/结果的真实显示须分别执行 test-browser-peripheral-audit 与 test-browser-node-visual-system；不把域模型或 CSS 单元测试记作真实桌面通过。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/PI_AGENT_NODE_SPEC.md": {
       "implementation": "partial",
@@ -1469,7 +4240,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实付费测试禁止，使用本地替身。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/UI_MODAL_STANDARD.md": {
       "implementation": "partial",
@@ -1488,15 +4259,52 @@
         {
           "path": "test/node-ui-decisions.test.ts",
           "name": "v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈现，缺输入结论按真实连线 P 图的两个控件各由一条「网关会不会发」的判定决定"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "catalog a → Image 2.6 Fast: choose, save, cancel, then verify precisely one operation"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "catalog a → HappyWan: choose, save, cancel, then verify precisely one operation"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "catalog b → 即梦 5.0Pro: choose, save, cancel, then verify precisely one operation"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "catalog b → Seedance 2.5: choose, save, cancel, then verify precisely one operation"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "switching accounts clears discovery, status and the old model draft"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "verified legacy provider opens the inline model editor scoped to that account, never a shadow writer"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "race with a CLI or MCP validation is shown as in progress, not a failure"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "uses the MiniMax model grid for native Qianwen voice presets without text controls"
+        },
+        {
+          "path": "test/cli-media-catalog-ui.test.tsx",
+          "name": "the model picker owns its backdrop and returns focus without closing provider settings"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "原生真人决定并未执行。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
-        "P 图首笔坐标及配置区滚动不推动图像由 test-browser-node-editing 与 test-browser-image-edit-workbench 独立测量，不能由本单元收据替代。"
+        "P 图首笔坐标及配置区滚动不推动图像由 test-browser-node-editing 与 test-browser-image-edit-workbench 独立测量，不能由本单元收据替代。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "LOGGING_SPEC.md": {
       "implementation": "partial",
@@ -1543,14 +4351,51 @@
         {
           "path": "test/media-batch-export-desktop.test.ts",
           "name": "legacy picker cancellation returns zero without enumerating or copying any files"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 确定性 4xx：journal.rejected 释放占位，绝不遗留 submitted 行，后续重试可正常发起"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） HTTP 5xx：无 taskId 可恢复，不调用 journal.accepted，保留占位并抛 TASK_OUTCOME_UNKNOWN（绝不 TASK_RECOVERABLE）"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 网络中断/超时：远端可能已扣费，保留占位并抛 TASK_OUTCOME_UNKNOWN"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 本地参数预检失败发生在 reserve() 之前：不占占位、不发 POST、原样抛 INVALID_INPUT"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 人工解除占位后再次点击成功落盘，且同批次未完成其余项时重复项命中已完成记录不重提"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 无 generation 批次的底层调用（冒烟路径）直接执行且不写 tasks 台账"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 外部占用前置对齐 GUI：5xx 残留占位不锁项目，但同一意图未获人工确认仍零重发"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 在途保护不削弱：本进程飞行中的配音 submitted 占位仍占用项目，结束后释放"
+        },
+        {
+          "path": "test/qianwen-receipt.test.ts",
+          "name": "千问语音合成防重放台账（真实 better-sqlite3 + 真实 withGenerationReceipt） 非占位任务与视频在途 submitted 行保持原有占用判定不变"
         }
       ],
       "gaps": [
         "隔离单元及同进程诊断服务，不是全部业务事件、真实原生桌面、三入口、供应商或用户数据验收。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
-        "Desktop 批量导出回归仅观察真实文件复制、入口校验/取消，不宣称事件脱敏已测；日志事件的实际字段需额外证据。"
+        "Desktop 批量导出回归仅观察真实文件复制、入口校验/取消，不宣称事件脱敏已测；日志事件的实际字段需额外证据。",
+        "统一候选实际同源自动化具名断言；不替代原生三入口、真实人工决策、供应商实测和原手册逐项验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
       "implementation": "partial",
@@ -1586,7 +4431,7 @@
       "gaps": [
         "配置/兼容性测试不代表模型推理、真实样片视频/音轨、GPU 性能、真人画质评审或原生桌面节点验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/UI_DESIGN_GUIDE.md": {
       "implementation": "partial",
@@ -1606,7 +4451,7 @@
       "gaps": [
         "单元测试验证隐藏滚动条入口和 overflow 规则；Windows真实界面与全部设计规范须另行验收。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/DREAMINA_CLI_PARAMETERS.md": {
       "implementation": "partial",
@@ -1655,7 +4500,7 @@
         "未调官方发布入口或实际命令二进制、真实账号、供应商队列、价格和产物；历史官方目录版本不升级。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/GENERATION_LOADING.md": {
       "implementation": "partial",
@@ -1688,7 +4533,7 @@
         "星场 600ms 绘制、各界面挂载缩放、页面隐藏暂停与 reduced-motion 必须浏览器真实采样；本单元层不证明这些交互或实时性能。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/IMAGE_GENERATION_PROGRESS_PLAN.md": {
       "implementation": "partial",
@@ -1741,7 +4586,7 @@
         "只验证受控合成响应与测试 SQLite，不证明真实账号、供应商时延、所有模型计费或界面每帧。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_CANVAS_PRESENTATION_SPEC.md": {
       "implementation": "partial",
@@ -1800,7 +4645,7 @@
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。",
         "新增四条仅证明挂载真实布局 hook 后的选择/避让/恢复约束；真实标题、浮动删除命中和相机完成移位在 scripts/test-browser-canvas-reachability.cjs 独立验证，并非本单元收据。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_COLOR_SPEC.md": {
       "implementation": "partial",
@@ -1821,7 +4666,7 @@
         "未重新逐档视口测实际颜色与状态、可辨识性、对比和各种视觉材质。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_COMPLIANCE_MATRIX.md": {
       "implementation": "partial",
@@ -1854,7 +4699,7 @@
         "表解析与注册契约不证明每节点正常和异常运行、真实安装或所有供应商。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_OVERVIEW_PANEL_STANDARD.md": {
       "implementation": "partial",
@@ -1883,7 +4728,7 @@
         "未实测网格宽高、字体、视觉、各窗口宽度、滚到末端和真实指针关闭；来源是当前源码与单元。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/NODE_REFERENCE_SPEC.md": {
       "implementation": "partial",
@@ -1933,7 +4778,7 @@
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/STORYBOARD_TABLE_STANDARD.md": {
       "implementation": "partial",
@@ -1970,7 +4815,7 @@
         "未实测实际表格拖动、换行、最后单元格键盘焦点、双向滚动、恢复自动后原生保存重开。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/UI_DARK_COLOR_STANDARD.md": {
       "implementation": "partial",
@@ -1991,7 +4836,7 @@
         "未逐组件实测整套颜色 token、视觉对比度、资源详情、浮窗、禁用和错误态，不能称全站视觉验收。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/UI_ICON_SYSTEM.md": {
       "implementation": "partial",
@@ -2020,7 +4865,7 @@
         "未实测图标具体几何、像素对齐、不同背景/状态的视觉辨识及主题对比。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/VIDU_CLI_PARAMETERS.md": {
       "implementation": "partial",
@@ -2061,7 +4906,7 @@
         "未调官方发布入口或真实 Vidu 管线及当前账号、费用、队列、原生 CLI 实测；不升级历史 v0.2.47 官方版本事实。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     },
     "docs/local-agent-access/65-AGENT-PARITY-IRON-RULE.md": {
       "implementation": "partial",
@@ -2099,7 +4944,195 @@
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。",
         "新增主线仅映射可复跑的隔离命名用例；运行态交互、真实三入口、日志脱敏、Windows 与真人须另外留证。"
       ],
-      "receipt": "docs/spec-evidence/976b73466c33-20261230085911865/receipt.json"
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
+    },
+    "docs/CHAT_IMAGE_SKILL_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/chat-image-agent-loop.test.ts",
+          "name": "真实 AI SDK 多步工具链：文本工具调用→图片附件→最终回复，只提交一次图片"
+        },
+        {
+          "path": "test/chat-image-agent-loop.test.ts",
+          "name": "普通文字回复不生成图片"
+        },
+        {
+          "path": "test/chat-image-agent-loop.test.ts",
+          "name": "工具失败上报 chat-error，不重发图片请求"
+        },
+        {
+          "path": "test/chat-image-agent-loop.test.ts",
+          "name": "真实 AI SDK 同轮并发两个工具时，拦截额外调用但保留首个工具的唯一图片和终态"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "已验证视觉模型收到真正的图片内容"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "sends declared images without a separate probe (mode: chat)"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "sends declared images without a separate probe (mode: false)"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "AI 处理仍要求图片能力已验证"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "供应商拒绝图片时结束本轮并且只请求一次：chat"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "供应商拒绝图片时结束本轮并且只请求一次：false"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "图片请求的空响应明确失败：empty"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "图片请求的空响应明确失败：whitespace"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "Pi 对话空回复与普通对话显示相同失败原因"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "AI 处理通过 Pi 执行链发送真实图片，模型不支持视觉时提交前拒绝"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "未启用或图片不属于项目时阻止提交：vision"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "未启用或图片不属于项目时阻止提交：enabled"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "未启用或图片不属于项目时阻止提交：owner"
+        },
+        {
+          "path": "test/chat-image-attachments.test.ts",
+          "name": "用户图片附件可持久化并随项目导入重映射"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 默认1K，支持模型可选择2K与4K，均保持最低质量策略"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 显式生图携带当前会话的文本历史与摘要，不混入其他会话"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 历史过长时优先保留近期内容和本次要求，限制请求长度"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 没有摘要的新会话不会复用顶层遗留摘要"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 本次生图要求超出长度限制时不提交付费请求"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 显式生图无需文本模型，调用一次并保存真实图片附件"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 4K只影响分辨率；失败不自动重发"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 禁用技能与运行前取消不产生收费调用"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 图片成功后发生本地取消仍保留已完成附件"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 保存恢复、重生成及项目导入精确重映射图片引用"
+        },
+        {
+          "path": "test/chat-image-skill.test.ts",
+          "name": "对话生图技能 自动工具附件到达后即保存，后续流失败不会抹掉图片"
+        },
+        {
+          "path": "test/chat-image-tool.test.ts",
+          "name": "受控生图工具和技能说明 从已打包的SKILL.md读取规则，真实附件通过回调返回，不返回伪造URL"
+        },
+        {
+          "path": "test/chat-image-tool.test.ts",
+          "name": "受控生图工具和技能说明 一次发送最多调用一次；失败也禁止自动重试"
+        },
+        {
+          "path": "test/chat-image-tool.test.ts",
+          "name": "受控生图工具和技能说明 自动生图工具接受能力表支持的 2K"
+        },
+        {
+          "path": "test/chat-image-tool.test.ts",
+          "name": "受控生图工具和技能说明 同一轮的两个并发生图工具调用只提交一次"
+        },
+        {
+          "path": "test/chat-image-tool.test.ts",
+          "name": "受控生图工具和技能说明 解析供应商期间已取消则不提交图片 API"
+        },
+        {
+          "path": "test/chat-image-tool.test.ts",
+          "name": "受控生图工具和技能说明 请求前取消不提交图片 API"
+        },
+        {
+          "path": "test/pi-node-context.test.ts",
+          "name": "AI 对话 · 按当前会话、显式端口最小化传输 只读 in-text，按来源与内容指纹去重，剥离旧格式重复上游和内部元数据"
+        },
+        {
+          "path": "test/pi-node-context.test.ts",
+          "name": "AI 对话 · 按当前会话、显式端口最小化传输 旧纯端口历史仅在正文完全相同且仍有授权输入时复用；不改原文或新用户输入"
+        },
+        {
+          "path": "test/pi-node-context.test.ts",
+          "name": "AI 对话 · 按当前会话、显式端口最小化传输 真实执行器 5 轮只发送 1 份万字上游，保留用户原话、模型默认和重新生成的引用约束"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport reads one bound resource on demand, does not log content or retain a tool preamble in the answer"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport cancels before dispatch and does not replay or leak provider failures"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport measures the UTF-8 final envelope before network dispatch"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport a truncated tool call, even with syntactically valid arguments, has no external effect"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport never retries after a tool throws; no raw tool errors become model messages, GUI errors or traces"
+        },
+        {
+          "path": "test/pi-node-runtime.test.ts",
+          "name": "Pi 1.10 + application gateway + loopback OpenAI-compatible transport preserves a single generated image when the model requests the tool twice in the same turn"
+        }
+      ],
+      "gaps": [
+        "范围限同进程服务与回环 SDK 的具名断言，不能替代实际 Windows GUI 的预览/下载、人工验收、真实供应商或安装包实测。"
+      ],
+      "receipt": "docs/spec-evidence/c2f15fc66c37-20270101071110118/receipt.json"
     }
   },
   "migrations": {}

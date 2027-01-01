@@ -69,6 +69,7 @@ import { registerFlowPiSkillsIpc } from './flow-pi-skills.ipc'
 import { registerSkillLibraryIpc } from './skill-library.ipc'
 
 import {registerStageWorkspacesIpc} from './stage-workspaces.ipc'
+import { denyFlowRendererTrust, type FlowRendererTrust } from '../agent-flow/flow-renderer-trust'
 
 export function registerFlowAgentsIpc(
   window: () => BrowserWindow | null,
@@ -81,7 +82,8 @@ export function registerFlowAgentsIpc(
     expectedRevision: number
     eventId: string
     phaseProjection?: import('../../shared/agent-flow/desktop-tasks').FlowPhaseProjection
-  }) => void
+  }) => void,
+  rendererTrust: FlowRendererTrust = denyFlowRendererTrust
 ): FlowAgentDesktopHost {
   const isSavedActiveProject = (projectId: string): boolean =>
     desktop.isActive(projectId) && hasSavedProjectSnapshot(projectId)
@@ -236,7 +238,7 @@ export function registerFlowAgentsIpc(
     admitTargetBinding:(_projectId,slot,value)=>validTargetBinding(slot,value),
     assertTargetGraph:(_projectId,graph)=>assertTargetModels(catalog,graph)
   })
-  registerFlowMethodGui(window,methods,catalog,getDb())
+  registerFlowMethodGui(window,methods,catalog,getDb(),rendererTrust)
   const review = new FlowReviewHost(getDb(), openProject, desktop.isActive, resolveModel)
   const coordinator = new FlowCoordinatorHost(
       getDb(),
@@ -332,7 +334,7 @@ export function registerFlowAgentsIpc(
       }
   )
   host.setCoordinator(coordinator)
-  registerStageWorkspacesIpc(window,isSavedActiveProject,coordinator, desktop.attachmentEpoch)
+  registerStageWorkspacesIpc(window,isSavedActiveProject,coordinator, desktop.attachmentEpoch,rendererTrust)
   // An in-flight model check is not a host run and cannot stop a different owner.
   const preflightAdmissions = new Map<string, { cancelled: boolean }>()
   const preflightKey = (projectId: string, nodeId: string, requestId: string): string =>
@@ -587,7 +589,7 @@ export function registerFlowAgentsIpc(
         } else {
           data = builder.claimPlanApply(projectId,buildId,lease)
           const sender = event.sender
-          const cleanup = () => {
+          const cleanup = (): void => {
             builder.releasePlanClaim(buildId,lease)
             sender.removeListener('destroyed',cleanup)
             sender.removeListener('render-process-gone',cleanup)
@@ -748,7 +750,7 @@ export function registerFlowAgentsIpc(
   })
   // F8：把**同一个**宿主实例以窄接口发布给本地外部接入（CLI/MCP）。
   // 外部 run/pause/stop/build/review 一律经由它调用；另建实例会出现两个权威并互相覆盖事实。
-  const runWithPublication = (raw:unknown,method?:MethodSelection) => runWithRootReadback(FlowAgentRunSchema.parse(raw), {
+  const runWithPublication = (raw:unknown,method?:MethodSelection): ReturnType<typeof runWithRootReadback> => runWithRootReadback(FlowAgentRunSchema.parse(raw), {
       run: (query) => method ? coordinator.runMethodOnCanvas(query,method) : host.run(query), inspect: (query) => host.inspect(query),
       active: (id) => desktop.isActive(id), file: method ? readStageRevisionProject : openProject,
       revisionStamp: (id) => {

@@ -22,6 +22,7 @@ import type { StageAction } from '../src/shared/agent-flow/workspace-transport'
 import { stageWorkspaceFlagKey } from '../src/main/agent-flow/stage-workspace-host'
 import { startLocalAccessServer, type LocalAccessServer } from '../src/main/agent-access/server'
 import { publishStageTransportPort } from '../src/main/agent-access/stage-workspace-bridge'
+import { createFlowRendererTrust } from '../src/main/agent-flow/flow-renderer-trust'
 import { registerStageWorkspacesIpc } from '../src/main/ipc/stage-workspaces.ipc'
 import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
 import { closeDb, getDb, setSetting } from '../src/main/store/db'
@@ -240,7 +241,7 @@ beforeEach(async () => {
   })
   registerStageWorkspacesIpc(
     () => win as unknown as BrowserWindow,
-    (id) => id === projectId
+    (id) => id === projectId, undefined, undefined, createFlowRendererTrust({kind:'development',url:origin})
   )
 }, 60000)
 async function connectClient() {

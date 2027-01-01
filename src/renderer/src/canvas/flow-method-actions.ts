@@ -7,7 +7,7 @@ import {ensureCanvasSaved} from './flow-asset-actions'
 /** Flush the active canvas, then use the one ordinary executor (cost, queue, result publication).
  * The version is a mandatory constraint, not an execution grant or a continuation. */
 export async function startSavedMethod(editor:Editor, projectId:string, nodeId:TLShapeId,
-    pin:FlowGraphSource, current:()=>boolean) {
+    pin:FlowGraphSource, current:()=>boolean): Promise<Awaited<ReturnType<typeof runNodeManually>> | undefined> {
   if(!current())return
   await ensureCanvasSaved(projectId)
   if(!current())return

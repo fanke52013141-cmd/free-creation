@@ -1,6 +1,5 @@
-import { app, BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron'
-import { pathToFileURL } from 'node:url'
-import { join } from 'node:path'
+import { BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron'
+import { denyFlowRendererTrust, type FlowRendererTrust } from '../agent-flow/flow-renderer-trust'
 import { z } from 'zod'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import {
@@ -46,50 +45,30 @@ const fail = (code: string): never => {
 }
 const display = (s: string): string =>
   s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ').slice(0, 110)
-function trustedPages(): string[] {
-  const pages = [pathToFileURL(join(__dirname, '../renderer/index.html')).href]
-  const dev = process.env.ELECTRON_RENDERER_URL
-  if (!app.isPackaged && dev)
-    try {
-      const u = new URL(dev)
-      if (
-        ['http:', 'https:'].includes(u.protocol) &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) &&
-        !u.username &&
-        !u.password
-      )
-        pages.push(u.href)
-    } catch {
-      /* No trusted dev entry */
-    }
-  return pages
-}
-function trustedEntry(raw: string): boolean {
-  try {
-    const u = new URL(raw)
-    u.hash = ''
-    return trustedPages().includes(u.href)
-  } catch {
-    return false
-  }
-}
-export function isTrustedFlowBusinessSender(w: BrowserWindow | null, e: IpcMainInvokeEvent): boolean {
+export function isTrustedFlowBusinessSender(
+  w: BrowserWindow | null,
+  e: IpcMainInvokeEvent,
+  trust: FlowRendererTrust
+): boolean {
   return (
     !!w &&
     !w.isDestroyed() &&
     e.sender === w.webContents &&
     !!e.senderFrame &&
     e.senderFrame === w.webContents.mainFrame &&
-    trustedEntry(e.senderFrame.url)
+    trust.allows(e.senderFrame.url)
   )
 }
 export function registerStageWorkspacesIpc(
   window: () => BrowserWindow | null,
   isActive: (id: string) => boolean,
   coordinator?: FlowCoordinatorHost,
-  attachmentEpoch?: (id:string)=>number|null
+  attachmentEpoch?: (id:string)=>number|null,
+  trust: FlowRendererTrust = denyFlowRendererTrust
 ): void {
   const db = getDb()
+  const trustedPages = (): readonly string[] => trust.pages
+  const trustedEntry = (url: string): boolean => trust.allows(url)
   const entry = (): BrowserWindow | null => {
     const w = window()
     return w && !w.isDestroyed() && trustedEntry(w.webContents.getURL()) ? w : null
@@ -122,7 +101,7 @@ export function registerStageWorkspacesIpc(
     active:id=>businessOperationAllowed()&&isActive(id)&&hasSavedProjectSnapshot(id)&&isStageWorkspaceEnabled(db,id),
     getWindow:entry,trustedPages,trustedEntry,show:(w,opts)=>dialog.showMessageBox(w,opts)
   }):undefined
-  const { discussion, grants } = createWorkspaceDiscussionServices(host, openProject, entry)
+  const { discussion, grants } = createWorkspaceDiscussionServices(host, openProject, entry, trust)
   const handlers = {
     list: host.list.bind(host),
     get: host.get.bind(host),
@@ -324,9 +303,9 @@ export function registerStageWorkspacesIpc(
       IPC.flowStage[action],
       async (event, raw: unknown): Promise<IpcEnvelope<unknown>> => {
         try {
-          if (!isTrustedFlowBusinessSender(window(), event)) fail('WORKSPACE_FORBIDDEN')
+          if (!isTrustedFlowBusinessSender(window(), event, trust)) fail('WORKSPACE_FORBIDDEN')
           const data = await dispatch(action, raw, { source: 'desktop', id: 'local-owner' })
-          if (!isTrustedFlowBusinessSender(window(), event)) fail('WORKSPACE_FORBIDDEN')
+          if (!isTrustedFlowBusinessSender(window(), event, trust)) fail('WORKSPACE_FORBIDDEN')
           return { ok: true, data }
         } catch (error) {
           const code = workspaceFailure(

@@ -20,7 +20,7 @@ import {SHORT_FILM_GOAL} from '../../src/shared/agent-flow/plan-recipe-intent'
 import {FlowPlanReply} from '../../src/shared/agent-flow/flow-plan'
 import type {FlowPlanRequest} from '../../src/shared/agent-flow/flow-plan'
 
-async function verify(){
+async function verify(): Promise<void>{
   const dir=mkdtempSync(join(tmpdir(),'fc-d6-transport-'))
   process.env.CANVAS_DATA_DIR=dir
   const db=getDb(), meta=createProject('synthetic D6',undefined,'d6-project'), id=meta.id
@@ -39,9 +39,9 @@ async function verify(){
 
   const mcp=new Client({name:'d6-wire',version:'1'},{capabilities:{}})
   const cli=resolve(process.argv[2]!)
-  const nonce=()=>Date.now()+':'+randomUUID()
+  const nonce=(): string=>Date.now()+':'+randomUUID()
   let wireCalls=0
-  const parse=(v:unknown)=>{
+  const parse=(v:unknown): Extract<FlowPlanReply, { ok: true }>=>{
     const out=FlowPlanReply.parse(v);if(!out.ok)throw Error(JSON.stringify(out));return out
   }
   const req:FlowPlanRequest={projectId:id,intentId:'same-task',requestId:'r1',expectedPlanRevision:0,goal:SHORT_FILM_GOAL,inputSource:'human-at-run',specialistModel:'qa-def',processingModel:'qa-def',maxActiveMs:600000,maxSteps:40,maxParallelTasks:3}
@@ -56,7 +56,7 @@ async function verify(){
   const service=new LocalAccessService({instanceId:randomUUID(),appVersion:'d6-fixture',exportDirectory:join(dir,'exports'),activeProjectId:()=>id})
   const cachedRequest={...req,intentId:'cache-feature-toggle',requestId:'read-receipt'}
   const cachedKey=nonce()
-  const publicSuggest=(input:FlowPlanRequest,key:string)=>service.dispatch({apiVersion:1,requestId:randomUUID(),operationId:'flowPlan.suggest',operationVersion:1,expectedDataStoreId:service.dataStoreId,clientId:'cli',input,idempotencyKey:key},'fixture-session-actor')
+  const publicSuggest=(input:FlowPlanRequest,key:string): ReturnType<LocalAccessService['dispatch']>=>service.dispatch({apiVersion:1,requestId:randomUUID(),operationId:'flowPlan.suggest',operationVersion:1,expectedDataStoreId:service.dataStoreId,clientId:'cli',input,idempotencyKey:key},'fixture-session-actor')
   const granted=await publicSuggest(cachedRequest,cachedKey)
   assert.equal(granted.status,'completed',JSON.stringify(granted))
   assert.equal(parse(granted.data).state,'preview')
@@ -71,7 +71,7 @@ async function verify(){
   console.log('PASS R06: real LocalAccessService saved-idempotency receipt cannot bypass project off; fresh intent rejected; no plan writes or model calls')
   if(process.argv.includes('--catalog-only')){closeDb();return}
   const local=await startLocalAccessServer({dataDirectory:dir,appVersion:'d6-isolated',activeProjectId:()=>id})
-  const send=async(surface:'CLI'|'MCP',input:FlowPlanRequest,key=nonce())=>{
+  const send=async(surface:'CLI'|'MCP',input:FlowPlanRequest,key=nonce()): Promise<Extract<FlowPlanReply, { ok: true }>>=>{
     const envelope={input,idempotencyKey:key}
     let response
     if(surface==='CLI'){

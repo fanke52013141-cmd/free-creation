@@ -148,7 +148,7 @@ async function main() {
       if (width === 700) assert.ok(await settings.evaluate(element => element.scrollHeight > element.clientHeight && element.scrollTop > 0))
       assert.deepEqual(await imageRegion.boundingBox(), before, 'scrolling the settings does not move the image')
       const plane = dialog.locator('.image-edit-plane')
-      const before = await plane.boundingBox()
+      const planeBefore = await plane.boundingBox()
       for (const control of [
         dialog.getByRole('button', { name: '运行 P 图' }),
         dialog.getByRole('button', { name: '矩形', exact: true })
@@ -161,7 +161,7 @@ async function main() {
         }), width + ': sidebar control must be reachable')
       }
       const after = await plane.boundingBox()
-      assert.ok(Math.abs(before.y - after.y) < 1, width + ': scrolling controls moved the image')
+      assert.ok(Math.abs(planeBefore.y - after.y) < 1, width + ': scrolling controls moved the image')
     }
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     await dialog.waitFor({ state: 'hidden' })

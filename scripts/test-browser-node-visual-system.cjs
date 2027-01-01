@@ -194,7 +194,9 @@ async function assertStationaryHoverGeometry(page,card,label,minimumPorts) {
     const gen=page.locator('[data-node-type="image-gen"]')
     await page.waitForTimeout(350)
     await page.evaluate(async()=>{const {useEditorStore}=await import('/src/stores/editor.ts');useEditorStore.getState().editor.selectNone()})
-    const hoverGeneratorGeometry=await assertStationaryHoverGeometry(page,gen,'Wired generator',2)
+    // Real port dots are siblings of the inner .node-card; measure the wired shape's hit shell.
+    const generatorShell=page.locator('.node-card-wrap[data-node-id="shape:v22-generator"]')
+    const hoverGeneratorGeometry=await assertStationaryHoverGeometry(page,generatorShell,'Wired generator',2)
     fs.writeFileSync(path.join(output,'hover-geometry.json'),JSON.stringify({asset:hoverAssetGeometry,generator:hoverGeneratorGeometry},null,2))
     assert.equal(await gen.locator('.reference-thumb').count(),3)
     assert.equal(await gen.locator('[data-reference-code="01T"]').count(),1)
