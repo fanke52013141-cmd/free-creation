@@ -1,0 +1,43 @@
+# Temporary QA-only: never merge into main or publish an installer.
+name: A07 snapshot read diagnostics (QA only)
+on:
+  push:
+    branches: ['qa/a07-read-diagnostic-*']
+permissions:
+  contents: read
+concurrency:
+  group: a07-read-diagnostic-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install locked dependencies before running isolated fixtures
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALL_FAILED' }
+      - name: Repeat unchanged A-07 assertions on Windows Electron and isolated SQLite
+        shell: pwsh
+        run: .\scripts\foundation-v2\a07-read-diagnostic.ps1
+      - name: Upload bounded version/read-provenance receipts only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a07-read-diagnostic-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/a07-read-diagnostic-public/
+          if-no-files-found: error
+          retention-days: 14

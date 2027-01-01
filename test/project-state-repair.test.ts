@@ -17,12 +17,51 @@ vi.mock('electron', () => ({
   }
 }))
 const fault = vi.hoisted(() => ({ promoted: '', failRead: '', failRemoval: false }))
+// QA-only observation, enabled only by the dedicated A-07 runner. No I/O is
+// added to the successful save path; all emitted values have bounded enums or
+// small version numbers. Filesystem arguments / contents never leave memory.
+const a07 = vi.hoisted(() => ({
+  active: false, path: '', journal: [] as string[], previousFingerprints: [] as string[],
+  known: '' as string, lastCommitted: null as number | null,
+  previousJournal: [] as string[]
+}))
 vi.mock('fs', async () => {
   const fs = await vi.importActual<typeof import('node:fs')>('node:fs')
+  const side = (path: unknown): string | null => a07.active
+    ? path === a07.path ? 'PRIMARY' : path === a07.path + '.bak' ? 'BACKUP' : null
+    : null
+  const note = (value: string): void => {
+    if (a07.journal.length < 24) a07.journal.push(value)
+  }
+  const failure = (error: unknown): string => {
+    const code = (error as NodeJS.ErrnoException)?.code
+    return code === 'ENOENT' || code === 'EBUSY' || code === 'EACCES' || code === 'EPERM'
+      || code === 'EIO' ? code : 'OTHER'
+  }
   return {
     ...fs,
+    statSync: (...args: unknown[]) => {
+      const slot = side(args[0])
+      try {
+        const result = Reflect.apply(fs.statSync, fs, args)
+        if (slot) {
+          if (!result?.isFile()) note(slot + '_STAT_NOT_FILE')
+          else {
+            const key = [slot, result.ino, result.size, result.mtimeMs].join('|')
+            a07.known = key
+            note(slot + (a07.previousFingerprints.includes(key) ? '_STAT_SEEN_KEY' : '_STAT_NEW_KEY'))
+          }
+        }
+        return result
+      } catch (error) {
+        if (slot) note(slot + '_STAT_' + failure(error))
+        throw error
+      }
+    },
     renameSync: (from: string, to: string) => {
       fs.renameSync(from, to)
+      if (a07.active && from === a07.path && to === a07.path + '.bak') note('ROTATED')
+      if (a07.active && from === a07.path + '.tmp' && to === a07.path) note('PROMOTED')
       if (from === fault.failRead + '.tmp' && to === fault.failRead) fault.promoted = to
     },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
@@ -30,7 +69,23 @@ vi.mock('fs', async () => {
         fault.promoted = ''
         throw new Error('injected readback failure')
       }
-      return fs.readFileSync(...args)
+      const slot = side(args[0])
+      try {
+        const result = fs.readFileSync(...args)
+        if (slot) {
+          note(slot + '_READ_OK')
+          if (a07.known.startsWith(slot + '|')) {
+            // Same fingerprint as observed earlier; never emit the key.
+            if (a07.previousFingerprints.length >= 4) a07.previousFingerprints.shift()
+            a07.previousFingerprints.push(a07.known)
+            a07.known = ''
+          }
+        }
+        return result
+      } catch (error) {
+        if (slot) note(slot + '_READ_' + failure(error))
+        throw error
+      }
     },
     rmSync: (...args: Parameters<typeof fs.rmSync>) => {
       if (fault.failRemoval && String(args[0]).includes('.deleting-')) throw new Error('busy file')
@@ -60,6 +115,7 @@ import { ProjectFileWatcher } from '../src/main/ipc/project-watcher'
 import { registerProjectIpc } from '../src/main/ipc/project.ipc'
 import { IPC } from '../src/shared/contracts'
 import { ACCESS_TASK_REPORT } from '../src/shared/agent-access/desktop'
+import { GraphVersionConflictError } from '../src/shared/graph-snapshot-sync'
 const original = process.env.CANVAS_DATA_DIR
 let dir: string, watcher: ProjectFileWatcher, events: any[], win: any
 beforeEach(() => {
@@ -76,6 +132,9 @@ beforeEach(() => {
   registerProjectIpc(watcher)
 })
 afterEach(() => {
+  a07.active = false
+  a07.path = ''
+  a07.previousFingerprints = []
   fault.promoted = ''
   fault.failRead = ''
   fault.failRemoval = false
@@ -127,15 +186,70 @@ it('A-06/A-21: verify project identity and emit precisely one event per successf
 it('A-07: deliver each successive atomic replacement, then coalesce rapid writes', async () => {
   const p = createProject('A')
   watcher.startWatching(p.id)
+  const diagnostic = process.env.CANVAS_A07_DIAG === '1'
+  if (diagnostic) {
+    a07.path = projectJsonPath(p.id)
+    a07.lastCommitted = null
+    a07.previousFingerprints = []
+    a07.previousJournal = []
+    a07.known = ''
+  }
+  const versionOrNull = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 10 ? value : null
+  const emit = (value: Record<string, unknown>): void => {
+    // Diagnostic output must not replace the original exception or result.
+    try { console.log('A07_DIAG ' + JSON.stringify(value)) } catch { /* observation only */ }
+  }
+  const observedSave = (i: number): ReturnType<typeof saveProject> => {
+    if (!diagnostic) return saveProject({ id: p.id, expectedGraphVersion: i })
+    a07.active = true
+    a07.journal = []
+    a07.known = ''
+    try {
+      const result = saveProject({ id: p.id, expectedGraphVersion: i })
+      a07.lastCommitted = versionOrNull(result?.graphVersion)
+      a07.previousJournal = a07.journal.slice()
+      return result
+    } catch (error) {
+      a07.active = false
+      try {
+        const conflict = error instanceof GraphVersionConflictError
+        const diskVersion = (path: string): number | null => {
+          try {
+            const snapshot = JSON.parse(readFileSync(path, 'utf8'))
+            return snapshot?.meta?.id === p.id ? versionOrNull(snapshot.meta.graphVersion) : null
+          } catch { return null }
+        }
+        let dbVersion: number | null = null
+        try {
+          const row = getDb().prepare('SELECT graph_version FROM projects WHERE id=?').get(p.id) as
+            { graph_version: number } | undefined
+          dbVersion = versionOrNull(row?.graph_version)
+        } catch { /* observation only */ }
+        emit({
+          result: 'SAVE_THROW', reason: conflict ? 'GRAPH_VERSION_CONFLICT' : 'OTHER',
+          iteration: i, expected: conflict ? versionOrNull(error.expectedVersion) : i,
+          observed: conflict ? versionOrNull(error.actualVersion) : null,
+          lastCommitted: a07.lastCommitted,
+          primaryAfter: diskVersion(a07.path), backupAfter: diskVersion(a07.path + '.bak'),
+          dbAfter: dbVersion, priorTrace: a07.previousJournal, trace: a07.journal
+        })
+      } catch { /* observation only */ }
+      throw error
+    } finally {
+      a07.active = false
+    }
+  }
   for (let i = 0; i < 5; i++) {
-    expect(saveProject({ id: p.id, expectedGraphVersion: i })?.graphVersion).toBe(i + 1)
+    expect(observedSave(i)?.graphVersion).toBe(i + 1)
     await vi.waitFor(() => expect(events.at(-1)?.graphVersion).toBe(i + 1), { timeout: 2000 })
   }
   expect(events.map((e) => e.graphVersion)).toEqual([1, 2, 3, 4, 5])
-  for (let i = 5; i < 10; i++) saveProject({ id: p.id, expectedGraphVersion: i })
+  for (let i = 5; i < 10; i++) observedSave(i)
   await vi.waitFor(() => expect(events.at(-1)?.graphVersion).toBe(10), { timeout: 2000 })
   expect(events).toHaveLength(6)
   expect(watcher.isWatching).toBe(true)
+  if (diagnostic) emit({ result: 'PASSED', lastCommitted: a07.lastCommitted })
 }, 15000)
 
 it('A-08: late A save cannot suppress the first B update or an A→B→A reopen', async () => {
