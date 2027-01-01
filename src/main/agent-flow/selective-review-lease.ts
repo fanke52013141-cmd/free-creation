@@ -3,7 +3,7 @@ import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import type { CoordinationRun } from './coordination-store'
 
 const active=new WeakMap<Database.Database,Map<string,()=>void>>()
-const key=(run:CoordinationRun,id:string,request:string)=>JSON.stringify([run.projectId,run.taskId,run.stageRefresh?.operationId,id,request])
+const key=(run:CoordinationRun,id:string,request:string): string=>JSON.stringify([run.projectId,run.taskId,run.stageRefresh?.operationId,id,request])
 
 /** Only the currently executing main-process wave can admit one model review. No stored
  * task/request ID recreates this lease on restart. Checking evidence needs no lease. */

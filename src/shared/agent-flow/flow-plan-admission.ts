@@ -16,7 +16,7 @@ export function admitFlowPlan(
       typeof raw === 'object' && raw && 'nodes' in raw && Array.isArray(raw.nodes)
         ? raw.nodes.slice(0, 64)
         : []
-    const safeId = (x: unknown) =>
+    const safeId = (x: unknown): string | undefined =>
       typeof x === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(x) ? x : undefined
     return {
       ok: false,

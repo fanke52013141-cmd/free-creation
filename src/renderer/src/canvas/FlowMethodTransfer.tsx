@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import type { FlowGraphSource } from '@shared/agent-flow/flow-definition'
 import type {MethodChoice,MethodImportInput,MethodInspectReply,MethodPackage,Slot} from '@shared/agent-flow/method-contracts'
-const ensureCanvasSaved=async(id:string)=>(await import('./flow-asset-actions')).ensureCanvasSaved(id)
+const ensureCanvasSaved=async(id:string): Promise<void>=>(await import('./flow-asset-actions')).ensureCanvasSaved(id)
 
 const MAX_PACKAGE=1024*1024, PAGE=12
 const fieldNames:Record<string,string>={name:'名称',goal:'目标',title:'标题',completion:'完成条件',description:'说明',
@@ -20,8 +20,8 @@ function menu(s:Slot,o:MethodInspectReply['options']):MethodChoice[]|null{
   return null
 }
 const messages:Record<string,string>={WORKSPACE_DISABLED:'本项目未开启阶段工作区。',FLOW_PROJECT_INACTIVE:'请先打开并保存目标画布。',METHOD_TARGET_BINDING_UNAVAILABLE:'所选模型、处理功能或验证状态已变化，请重新选择。',METHOD_PACKAGE_INVALID:'方法包版本、内容或能力契约不一致，未导入。',METHOD_PACKAGE_LIMIT:'方法包超出大小限制。',METHOD_INVALID_INPUT:'方法包格式或绑定值无效。',SKILL_MISSING:'目标项目缺少所需的本地方法。',SKILL_CONTENT_INVALID:'目标方法内容与固定版本不符。',AGENT_MODEL_TOOL_UNVERIFIED:'该模型尚未验证工具调用。',AGENT_MODEL_UNAVAILABLE:'目标模型不可用。',REQUEST_ID_CONFLICT:'同一预览已有不同绑定，请重新选择方法包。'}
-function message(code:string){return messages[code]??('操作未完成（'+code+'）。')}
-function download(p:MethodPackage){
+function message(code:string): string{return messages[code]??('操作未完成（'+code+'）。')}
+function download(p:MethodPackage): void{
  const href=URL.createObjectURL(new Blob([JSON.stringify(p)],{type:'application/json'}))
  const a=document.createElement('a');a.href=href;a.download='flow-method-'+p.contentHash.slice(7,19)+'.json'
  document.body.append(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(href),1000)
@@ -48,21 +48,21 @@ export function FlowMethodTransfer({projectId,pin}:{projectId:string;pin?:FlowGr
  const alive=useRef(true),generation=useRef(0),lock=useRef(false),intent=useRef<string|null>(null)
  useEffect(()=>{alive.current=true;return ()=>{alive.current=false;++generation.current}},[])
  const pending=info?.methodPackage.slots.filter(s=>!Object.hasOwn(entries,s.id)||(s.kind!=='field'&&!entries[s.id].trim())).length??0
- const act=async(fn:(current:()=>boolean)=>Promise<void>)=>{
+ const act=async(fn:(current:()=>boolean)=>Promise<void>): Promise<void>=>{
    if(lock.current)return
-   const seq=++generation.current,current=()=>alive.current&&generation.current===seq
+   const seq=++generation.current,current=(): boolean=>alive.current&&generation.current===seq
    lock.current=true;setBusy(true);setNotice('')
    try{await fn(current)}catch(e){if(current())setNotice(e instanceof Error?e.message:'操作未完成，请核对当前画布。')}
    finally{if(current())setBusy(false);lock.current=false}
  }
- const doExport=()=>act(async current=>{
+ const doExport=(): Promise<void>=>act(async current=>{
    if(!pin)return
    const out=await window.api.exportFlowMethod({projectId,definitionId:pin.definitionId,version:pin.version,contentHash:pin.contentHash})
    if(!current())return
    if(!out.ok)throw Error(message(out.error.code))
    setExported(out.data)
  })
- const openFile=(file:File)=>act(async current=>{
+ const openFile=(file:File): Promise<void>=>act(async current=>{
    setInfo(null);setEntries({});setPage(0);setDone(false);intent.current=null
    if(file.size===0||file.size>MAX_PACKAGE)throw Error('请选择不超过 1 MiB 的方法包 JSON 文件。')
    let value:unknown
@@ -75,7 +75,7 @@ export function FlowMethodTransfer({projectId,pin}:{projectId:string;pin?:FlowGr
    if(!reply.ok)throw Error(message(reply.error.code))
    setInfo(reply.data)
  })
- const preview=()=>act(async current=>{
+ const preview=(): Promise<void>=>act(async current=>{
    if(!info||pending||done)return
    const bindings=Object.fromEntries(info.methodPackage.slots.map(s=>[s.id,convert(s,entries[s.id],info)]))
    const requestId=intent.current??(intent.current=crypto.randomUUID())
@@ -85,7 +85,7 @@ export function FlowMethodTransfer({projectId,pin}:{projectId:string;pin?:FlowGr
    if(!response.ok)throw Error(message(response.error.code))
    setDone(true);setNotice('方法已生成建图预览，尚未落画布。请在画布预览中核对并决定是否采用。')
  })
- const change=(id:string,value:string)=>{intent.current=null;setEntries(prev=>({...prev,[id]:value}))}
+ const change=(id:string,value:string): void=>{intent.current=null;setEntries(prev=>({...prev,[id]:value}))}
  return <details className="fo-method-transfer"><summary>流程方法包</summary>
    {pin&&<div><button type="button" className="fo-btn" disabled={busy} onClick={()=>void doExport()}>预览导出内容 · v{pin.version}</button>
    {exported&&<><p>{exported.template.nodes.length} 个步骤 · {exported.slots.length} 个待绑定项</p>

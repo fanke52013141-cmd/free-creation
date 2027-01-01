@@ -37,7 +37,7 @@ export function registerFlowMethodGui(window:()=>BrowserWindow|null, host:Method
   for(const [phase,channel] of [['export',IPC.flowAgents.methodExport],['inspect',IPC.flowAgents.methodInspect],['import',IPC.flowAgents.methodImportPreview]] as const)
     ipcMain.handle(channel,async(e,raw):Promise<IpcEnvelope<unknown>>=>{
       const frame=e.senderFrame
-      const trusted=()=>businessOperationAllowed()&&!!frame&&frame===e.senderFrame&&isTrustedFlowBusinessSender(window(),e,trust)
+      const trusted=(): boolean=>businessOperationAllowed()&&!!frame&&frame===e.senderFrame&&isTrustedFlowBusinessSender(window(),e,trust)
       const ctx={traceId:newTraceId(),spanId:newSpanId()}
       const start=Date.now()
       emitGatewayEvent('agent.desktop.started','流程方法操作开始',ctx,{attributes:{phase:'method-'+phase}})

@@ -3,8 +3,8 @@ import type {FlowGraph} from '../../src/shared/agent-flow/flow-graph'
 import {admitFlowPlan as admit} from '../../src/shared/agent-flow/flow-plan-admission'
 import type {PlanAdmissionScope} from '../../src/shared/agent-flow/plan-proposal-preflight'
 /** Faults are injected after the planner and before any persistence, from the actual valid graph. */
-export function checkInvalidDrafts(raw:FlowGraph,scope:PlanAdmissionScope){
- function check(name:string, mutate:(g:FlowGraph)=>void, expected:string[], custom:PlanAdmissionScope=scope){
+export function checkInvalidDrafts(raw:FlowGraph,scope:PlanAdmissionScope): void{
+ function check(name:string, mutate:(g:FlowGraph)=>void, expected:string[], custom:PlanAdmissionScope=scope): void{
    const graph=structuredClone(raw);mutate(graph)
    const r=admit(graph,custom)
    assert.equal(r.ok,false,name+' incorrectly accepted')

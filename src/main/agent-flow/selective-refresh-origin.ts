@@ -33,7 +33,7 @@ export function hasProjectedRefreshOrigin(
         r.input.stageKey !== official.stageKey || r.newTaskId !== official.taskId ||
         !same(official.outputRefs, [r.newRef]) || !stale.every(id => r.affected.includes(id)) ||
         !stale.every(id => {
-          const previous=(node:string)=>records.find(d=>d.nodeId===node&&d.stale&&
+          const previous=(node:string): (typeof records)[number] | undefined=>records.find(d=>d.nodeId===node&&d.stale&&
             d.staleReason==='upstream_revision'&&d.sourceRevisionId===official.sourceRevisionId)
           if(previous(id))return true
           // Review is a verdict over a fixed delivery, not another stage output. D4 assigns

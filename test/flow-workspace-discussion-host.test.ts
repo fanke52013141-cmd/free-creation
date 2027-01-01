@@ -32,6 +32,7 @@ async function fixture() {
   close.push(() => rmSync(tmp, { recursive: true, force: true }))
   const db = new Database(join(tmp, 'fixture.sqlite'))
   close.push(() => db.close())
+  db.pragma('journal_mode = WAL')
   migrateDatabase(db)
   const src = source(),
     plan = src.plan!,

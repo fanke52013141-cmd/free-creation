@@ -129,7 +129,7 @@ export class FlowBuilderHost {
     projectId: string; graph: FlowGraph; intentId: string; principal: string; requestId: string
     expectedRevision: number; digest: string
   }): FlowGraphPreview {
-    const hash = (v: unknown) => createHash('sha256').update(canonicalFlowJson(v)).digest('hex')
+    const hash = (v: unknown): string => createHash('sha256').update(canonicalFlowJson(v)).digest('hex')
     const scope = hash([input.projectId,input.principal,input.intentId])
     const request = hash(input.requestId)
     const digest = hash([input.digest, input.graph, input.expectedRevision])

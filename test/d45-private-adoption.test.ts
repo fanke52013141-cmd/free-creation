@@ -403,7 +403,8 @@ it.each(['A','afterA','afterB','afterProjection','race','history','current_gate'
   const principal={source:'desktop' as const,id:'synthetic-owner'},reader=(id:string)=>id===projectId?f.file():null
   const query={projectId,coordinatorId:f.root,nodeId:shapeId('role'),stageKey:shapeId('role'),identity:{kind:'run' as const,runId:run.taskId}}
   const makeWorkspace=()=>new StageWorkspaceHost(f.db,{readProject:reader,isActive:()=>true,authorize:p=>({principalId:p.id,readBody:true,write:true,canReadTurn:()=>true})})
-  let workspace=makeWorkspace(),branch=workspace.open(query,principal)
+  let workspace=makeWorkspace()
+  const branch=workspace.open(query,principal)
   if(jsonContract){
     expect(roleJsonCalls).toBe(1)
     const svc=new StageRevisionHost(f.db,{workspace,coordinator:f.coordinator,readProject:reader,confirm:async(p)=>{expect(p.before).toEqual({kind:'json',data:{prompt:QA_CARD.proposal.role}});expect(p.cost).toBe('none');return true}})

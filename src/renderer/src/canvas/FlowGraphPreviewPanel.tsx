@@ -163,7 +163,7 @@ export function FlowGraphPreviewPanel({
       const pending = previewsRef.current.some((preview) => preview.state === 'preview')
       timer = setTimeout(tick, pending ? 1500 : 5000)
     }
-    const onPlan = () => { if (!stopped) void refresh().catch(() => {}) }
+    const onPlan = (): void => { if (!stopped) void refresh().catch(() => {}) }
     window.addEventListener('flow-plan-preview-updated',onPlan)
     void tick()
     return () => {
