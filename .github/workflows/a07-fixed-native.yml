@@ -1,0 +1,43 @@
+# Temporary exact-product validation: not a release or merge workflow.
+name: Storage authoritative snapshot Windows focused QA
+on:
+  push:
+    branches: ['qa/a07-fixed-native-*']
+permissions:
+  contents: read
+concurrency:
+  group: a07-fixed-native-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALL_FAILED' }
+      - name: Verify exact product SHA on Windows native Electron and SQLite
+        shell: pwsh
+        run: .\scripts\foundation-v2\a07-fixed-native.ps1
+      - name: Upload only source-bound named assertion receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a07-fixed-native-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/a07-fixed-native-public/
+          if-no-files-found: error
+          retention-days: 14
