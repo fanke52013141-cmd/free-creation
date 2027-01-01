@@ -40,7 +40,7 @@
 
 - 修正前全量结果：[matrix-full-20260923-132540.json](./matrix-full-20260923-132540.json)
 - 修正后针对性结果：[matrix-targeted-20260923-133359.json](./matrix-targeted-20260923-133359.json)
-- 修正前全量截图：[artifacts/node-matrix-2026-09-23T05-25-40-387Z](../../artifacts/node-matrix-2026-09-23T05-25-40-387Z/)
+- 修正前全量截图：[artifacts/node-matrix-2026-09-23T05-25-40-387Z](https://github.com/fanke52013141-cmd/free-creation/tree/ccbf3d9548e55375288b249a8d5a69726f6990f7/artifacts/node-matrix-2026-09-23T05-25-40-387Z)（固定归档提交）
 - 针对性运行截图：[artifacts/node-matrix-2026-09-23T05-33-59-970Z](../../artifacts/node-matrix-2026-09-23T05-33-59-970Z/)
 
 审计期间捕获到 Tldraw 离线/受 CSP 限制的远程资源错误（`The source image cannot be decoded`、`Failed to fetch`）；矩阵未将它们算入未预期异常。它们没有阻止节点操作断言，但仍应作为本地稳定性/离线资源的独立问题跟踪。
