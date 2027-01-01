@@ -1,0 +1,37 @@
+name: Public spec product controls
+on:
+  push:
+    branches:
+      - 'qa/governance-product-4c94de68'
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify isolated product checkout in native PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $IsWindows -or $PSVersionTable.PSVersion.Major -ne 7) { throw 'Windows PowerShell Core 7 required' }
+          if ((& git rev-parse HEAD) -ne $env:GITHUB_SHA -or $LASTEXITCODE -ne 0) { throw 'QA checkout changed' }
+          $out = Join-Path $env:RUNNER_TEMP 'public-spec-check'
+          python scripts/spec-contract-qa/verify-public-spec-contract.py --native-windows --report $out
+          if ($LASTEXITCODE -ne 0) { throw 'Public spec product controls failed' }
+      - name: Retain isolated public product observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-spec-check-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-spec-check/
+          retention-days: 7
+          if-no-files-found: error
