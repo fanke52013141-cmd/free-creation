@@ -21,15 +21,18 @@ function reserveLoopbackPort() {
 ;(async () => {
   const directory = await mkdtemp(join(tmpdir(), 'canvas-flow-agent-'))
   const extra = process.argv.includes('--v2-routing-extra')
+  const d5=process.env.CANVAS_D5_SUPPLEMENTAL==='1'
+  if(d5&&!extra)throw Error('D5_REQUIRES_ISOLATED_E6')
   const v2 = extra || process.argv.includes('--v2-routing')
   if (v2 && (process.env.CANVAS_AGENT_PROBE_KEY || process.env.CANVAS_AGENT_DESKTOP_BUILD_DIR || process.env.CANVAS_LOCAL_AGENT_INSTALL_ROOT)) throw new Error('V2_NATIVE_FIXTURE_ONLY')
   const evidence = qaOutputPath(extra ? 'qa/v2-e6-routing-extra/desktop' : v2 ? 'qa/v2-e6-routing/desktop' : 'qa/agent-capability-graph/desktop')
   await mkdir(evidence, { recursive: true })
   const parallel = v2 ? require('./foundation-v2/parallel-native-fixture.cjs').createParallelFixture(directory) : null
   const extension=extra ? require('./foundation-v2/e6-native-extra-fixture.cjs').extraFixture(directory) : null
-  let requests = 0
+  let requests = 0, d5Arrivals = 0
   const provider = createServer(async (request, response) => {
     try {
+      if(d5)require('node:fs').writeFileSync(join(directory,'d5-request-count.txt'),String(++d5Arrivals))
       let body = ''
       for await (const chunk of request) body += chunk
       const ordinal=++requests
@@ -93,7 +96,8 @@ function reserveLoopbackPort() {
       child.on('error', (error) => { clearTimeout(timer); reject(error) })
       child.on('exit', (code, signal) => { clearTimeout(timer); if (stderr) require('node:fs').writeFileSync(join(directory, 'harness-'+phase+'-stderr.log'), stderr); done({ code, signal }) })
     })
-    const exit=await launch('execute')
+    const captureD5Progress=async phase=>{if(d5)await require('node:fs/promises').copyFile(join(directory,`d5-${phase}-progress.txt`),join(evidence,`d5-${phase}-progress.txt`)).catch(e=>{if(e.code!=='ENOENT')throw e})}
+    const exit=await launch('execute').finally(()=>captureD5Progress('execute'))
     if (v2) {
       const { copyFile } = require('node:fs/promises')
       try { await copyFile(join(directory,'v2-routing-partial.json'),join(evidence,'v2-routing-partial.json')) } catch (e) { if (e.code !== 'ENOENT') throw e }
@@ -111,10 +115,15 @@ function reserveLoopbackPort() {
     if (exit.code !== 0 || report.status !== 'pass') throw new Error(`CAP_ACCEPTANCE_FAILED: code=${exit.code} report=${JSON.stringify(report).slice(0, 300)}`)
     if(extra){
       const before=requests
-      const reopened=await launch('reopen')
+      const reopened=await launch('reopen').finally(()=>captureD5Progress('reopen'))
       const reopenedReport=JSON.parse(await readFile(join(directory,'reopen-report.json'),'utf8'))
       await writeFile(join(evidence,'reopen-report.json'),JSON.stringify(reopenedReport,null,2))
       if(reopened.code!==0||reopenedReport.status!=='pass'||requests!==before)throw Error('E6_REOPEN_FAILED')
+      if(d5){
+        const phases=[]
+        for(const phase of ['execute','reopen'])phases.push(JSON.parse(await readFile(join(directory,`d5-${phase}.json`),'utf8')))
+        await writeFile(join(evidence,'d5-readonly-summary.json'),JSON.stringify(phases,null,2))
+      }
       await writeFile(join(evidence,'supplier-reopen-check.json'),JSON.stringify({before,after:requests,addedRequests:requests-before},null,2))
     }
     console.log(`Capability graph desktop passed: ${evidence}`)

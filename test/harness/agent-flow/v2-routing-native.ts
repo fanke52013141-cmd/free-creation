@@ -15,6 +15,7 @@ import { CoordinationStore } from '../../../src/main/agent-flow/coordination-sto
 import { FlowGraphSchema } from '../../../src/shared/agent-flow/flow-graph'
 import { compileFlowGraph } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { makeParallelGraph, parallelScenarios, verifyParallelOrder } from './v2-parallel-scenario'
+import { verifyD5ReadOnlyNative } from './d5-readonly-native'
 import { verifyExtraRoutes,verifyExtraReopen,prepareExtraImageFixture } from './v2-extra-native'
 import type { ParallelScenario } from './v2-parallel-scenario'
 import type { FlowAgentView } from '../../../src/shared/agent-flow/desktop-tasks'
@@ -74,13 +75,18 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
   }
   try {
     await mcp.connect(transport)
-    if(reopenExtra)return await verifyExtraReopen(win,projectId,directory,call)
+    if(reopenExtra){
+      const original=await verifyExtraReopen(win,projectId,directory,call)
+      if(process.env.CANVAS_D5_SUPPLEMENTAL==='1')await verifyD5ReadOnlyNative(win,projectId,directory,call,'reopen')
+      return original
+    }
     if(extra){
       await verifyExtraRoutes(win,projectId,directory,call,extra,entry=>{
         matrix.push(entry)
         writeFileSync(join(directory,'v2-routing-partial.json'),JSON.stringify(matrix,null,2))
       })
       assert.equal(matrix.length,6)
+      if(process.env.CANVAS_D5_SUPPLEMENTAL==='1')await verifyD5ReadOnlyNative(win,projectId,directory,call,'execute')
       return {projectId,matrix,fixture:'isolated-autonomous-only',humanApproval:'not-performed'}
     }
     for (const scenario of ['dead-three-hop','xor-left','xor-right',...parallelScenarios] as Scenario[]) {
