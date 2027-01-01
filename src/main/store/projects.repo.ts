@@ -12,6 +12,7 @@ import {
   rmSync,
   writeFileSync,
   renameSync,
+  linkSync,
   existsSync,
   openSync,
   closeSync,
@@ -155,10 +156,9 @@ function acquireProjectWriteLock(id: string, movingDirectory = false, reconcileJ
 // 主文件损坏时回退 .bak（保存时每次轮转一份）
 
 // Hot paths (semantic-revision asserts, publication polls, asset reads) re-read
-// the same snapshot many times per second. The stat triple (file id, size,
-// mtime) invalidates every write: saves rotate via tmp+rename (new file id)
-// and any rewrite updates mtime. Each caller still parses its own isolated
-// object, so mutation by callers cannot leak across reads.
+// the same snapshot many times per second. File metadata is only a cache hint,
+// not a version proof: IDs and timestamps may repeat. Never use this cache
+// to authorize a write. Each reader parses a separate object.
 const snapshotTextCache = new Map<string, string>()
 const SNAPSHOT_TEXT_CACHE_MAX = 4
 
@@ -175,7 +175,74 @@ function readProjectText(p: string, stat: { ino: number; size: number; mtimeMs: 
   return text
 }
 
-function readProjectSnapshot(id: string): { file: ProjectFile; fromBackup: boolean } | null {
+function invalidateSnapshotText(path: string): void {
+  for (const key of snapshotTextCache.keys()) {
+    if (key.startsWith(path + '|')) snapshotTextCache.delete(key)
+  }
+}
+
+type SnapshotReadMode = 'view' | 'mutation'
+
+function snapshotCandidateText(p: string, mode: SnapshotReadMode): string | null {
+  // A conflict is normally followed by openProject(): do not redisplay the
+  // stale metadata-cache entry that the fresh CAS just contradicted.
+  if (mode === 'mutation') invalidateSnapshotText(p)
+  let missingOnce = false
+  for (let attempt = 0; ; attempt++) {
+    let statFound = false
+    try {
+      const stat = statSync(p)
+      statFound = true
+      if (!stat.isFile()) {
+        if (mode === 'mutation')
+          throw new ProjectSaveStorageError('read-snapshot', false, false, null)
+        return null
+      }
+      return mode === 'view' ? readProjectText(p, stat) : readFileSync(p, 'utf-8')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (mode === 'view') return null
+      if (code === 'ENOENT' && !statFound) {
+        if (missingOnce) {
+          // Two identical stat errors are not independent evidence of absence.
+          let independent: Stats
+          try {
+            independent = lstatSync(p)
+          } catch (check) {
+            if ((check as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
+            throw new ProjectSaveStorageError('read-snapshot', false, false, check)
+          }
+          if (!independent.isFile())
+            throw new ProjectSaveStorageError('read-snapshot', false, false, null)
+          try {
+            return readFileSync(p, 'utf-8')
+          } catch (readError) {
+            throw new ProjectSaveStorageError('read-snapshot', false, false, readError)
+          }
+        }
+        missingOnce = true
+      }
+      if (
+        attempt === 0 &&
+        (code === 'ENOENT' ||
+          code === 'EBUSY' ||
+          code === 'EINTR' ||
+          code === 'EAGAIN' ||
+          code === 'EPERM')
+      )
+        continue
+      if (error instanceof ProjectSaveStorageError) throw error
+      // Unreadable is not corrupt: a stale .bak cannot authorize writing
+      // over a potentially newer primary. Keep the original sanitized cause.
+      throw new ProjectSaveStorageError('read-snapshot', false, false, error)
+    }
+  }
+}
+
+function readProjectSnapshot(
+  id: string,
+  mode: SnapshotReadMode = 'view'
+): { file: ProjectFile; fromBackup: boolean; primaryMissing?: boolean } | null {
   const path = projectJsonPath(id)
   try {
     const prior = pendingBatch(id, path)
@@ -183,18 +250,17 @@ function readProjectSnapshot(id: string): { file: ProjectFile; fromBackup: boole
   } catch {
     return null
   }
+  let primaryMissing = false
   for (const p of [path, path + '.bak']) {
-    let stat: { isFile(): boolean; ino: number; size: number; mtimeMs: number }
-    try {
-      stat = statSync(p)
-    } catch {
+    const text = snapshotCandidateText(p, mode)
+    if (text === null) {
+      if (mode === 'mutation' && p === path) primaryMissing = true
       continue
     }
-    if (!stat.isFile()) continue
     try {
-      const file = JSON.parse(readProjectText(p, stat)) as ProjectFile
+      const file = JSON.parse(text) as ProjectFile
       if (!validSnapshot(file, id)) continue
-      return { file, fromBackup: p !== path }
+      return { file, fromBackup: p !== path, primaryMissing }
     } catch {
       continue
     }
@@ -206,21 +272,77 @@ function readProjectFile(id: string): ProjectFile | null {
   return readProjectSnapshot(id)?.file ?? null
 }
 
+// Missing-primary recovery uses a unique staging name. Even if the process
+// exits between publication and unlink, no future save opens that inode to truncate it.
+function snapshotTempPath(path: string, missing: boolean): string {
+  return missing ? path + '.restore-' + nanoid() + '.pending' : path + '.tmp'
+}
+
+function failedMissingPrimarySave(
+  path: string,
+  tmp: string,
+  linked: boolean,
+  phase: ProjectSavePhase,
+  cause: unknown,
+  intended: ProjectFile
+): ProjectSaveStorageError {
+  let rollbackFailed = false
+  try {
+    if (linked) {
+      // A failing index hook or external writer may have replaced/edited the new
+      // primary. If ownership/content cannot be proved, preserve all candidates.
+      const staged = lstatSync(tmp, { bigint: true }),
+        current = lstatSync(path, { bigint: true })
+      if (
+        !staged.isFile() ||
+        !current.isFile() ||
+        !staged.ino ||
+        staged.dev !== current.dev ||
+        staged.ino !== current.ino ||
+        readFileSync(path, 'utf-8') !== JSON.stringify(intended)
+      )
+        throw new Error('RECOVERY_OWNERSHIP_UNPROVEN')
+      unlinkSync(path)
+    }
+    if (phase !== 'write-tmp' || (cause as NodeJS.ErrnoException | null)?.code !== 'EEXIST')
+      rmSync(tmp, { force: true })
+  } catch {
+    rollbackFailed = true
+  }
+  return new ProjectSaveStorageError(phase, true, rollbackFailed, cause)
+}
+
+function cleanupCommittedRecoveryStaging(tmp: string): void {
+  // The index already committed. A busy orphan has a unique name and must
+  // never convert success to a retry or alias a future writer's project.json.tmp.
+  try {
+    unlinkSync(tmp)
+  } catch {
+    /* a recoverable private staging name remains */
+  }
+}
+
 /** Preserve the verified backup when the main file could not be read. */
 function writeProjectSnapshot(
   id: string,
   file: ProjectFile,
   fromBackup: boolean,
+  primaryMissing: boolean,
   updateIndex: () => void
 ): void {
   const path = projectJsonPath(id),
-    tmp = path + '.tmp',
+    tmp = snapshotTempPath(path, primaryMissing),
     bak = path + '.bak'
+  let exclusiveLinked = false
   let phase: ProjectSavePhase = 'write-tmp'
   try {
     // project.json 是机器读写文件：不带缩进可显著减小体积，
     // 等比降低每次自动保存的 stringify/写盘/回读 parse 成本。
-    writeFileSync(tmp, JSON.stringify(file), 'utf-8')
+    writeFileSync(
+      tmp,
+      JSON.stringify(file),
+      primaryMissing ? { encoding: 'utf-8', flag: 'wx' } : 'utf-8'
+    )
     // Ask the OS to flush the complete pending file before touching either
     // verified snapshot. This is a file barrier, not a power-loss guarantee
     // for the later directory renames or the separate SQLite commit.
@@ -235,10 +357,17 @@ function writeProjectSnapshot(
     // A corrupt main must never replace the only verified recovery snapshot.
     if (!fromBackup && existsSync(path)) renameSync(path, bak)
     phase = 'promote-tmp'
-    renameSync(tmp, path)
+    if (primaryMissing) {
+      // link is atomic and fails with EEXIST, unlike replacing rename or a preflight exists check.
+      linkSync(tmp, path)
+      exclusiveLinked = true
+    } else renameSync(tmp, path)
     phase = 'update-db'
     updateIndex()
+    if (primaryMissing) cleanupCommittedRecoveryStaging(tmp)
   } catch (error) {
+    if (primaryMissing)
+      throw failedMissingPrimarySave(path, tmp, exclusiveLinked, phase, error, file)
     let rollbackFailed = false
     try {
       // A second storage failure can remove or hide the backup. Never move then
@@ -259,6 +388,9 @@ function writeProjectSnapshot(
       rollbackFailed = true
     }
     throw new ProjectSaveStorageError(phase, fromBackup, rollbackFailed, error)
+  } finally {
+    invalidateSnapshotText(path)
+    invalidateSnapshotText(bak)
   }
 }
 
@@ -271,15 +403,17 @@ async function writeProjectSnapshotAsync(
   id: string,
   file: ProjectFile,
   fromBackup: boolean,
+  primaryMissing: boolean,
   updateIndex: () => void
 ): Promise<void> {
   const path = projectJsonPath(id)
-  const tmp = path + '.tmp'
+  const tmp = snapshotTempPath(path, primaryMissing)
   const bak = path + '.bak'
+  let exclusiveLinked = false
   let phase: ProjectSavePhase = 'write-tmp'
   try {
     const encoded = JSON.stringify(file)
-    const fh = await openAsync(tmp, 'w')
+    const fh = await openAsync(tmp, primaryMissing ? 'wx' : 'w')
     try {
       await fh.writeFile(encoded, 'utf-8')
       phase = 'flush-tmp'
@@ -290,10 +424,17 @@ async function writeProjectSnapshotAsync(
     phase = 'rotate-bak'
     if (!fromBackup && existsSync(path)) await renameAsync(path, bak)
     phase = 'promote-tmp'
-    await renameAsync(tmp, path)
+    if (primaryMissing) {
+      // Metadata-only exclusive publication under the normal writer lock.
+      linkSync(tmp, path)
+      exclusiveLinked = true
+    } else await renameAsync(tmp, path)
     phase = 'update-db'
     updateIndex()
+    if (primaryMissing) cleanupCommittedRecoveryStaging(tmp)
   } catch (error) {
+    if (primaryMissing)
+      throw failedMissingPrimarySave(path, tmp, exclusiveLinked, phase, error, file)
     let rollbackFailed = false
     try {
       if (
@@ -311,6 +452,9 @@ async function writeProjectSnapshotAsync(
       rollbackFailed = true
     }
     throw new ProjectSaveStorageError(phase, fromBackup, rollbackFailed, error)
+  } finally {
+    invalidateSnapshotText(path)
+    invalidateSnapshotText(bak)
   }
 }
 
@@ -375,14 +519,14 @@ export function saveWorkspaceProfile(id: string, value: WorkspaceProfile): Proje
   const releaseLock = acquireProjectWriteLock(id)
   try {
     const meta = getProject(id)
-    const loaded = readProjectSnapshot(id)
+    const loaded = readProjectSnapshot(id, 'mutation')
     const file = loaded?.file
     if (!meta) return null
     if (!loaded || !file) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
     const now = Date.now()
     file.workspaceProfile = profile
     file.meta = { ...file.meta, updatedAt: now }
-    writeProjectSnapshot(id, file, loaded.fromBackup, () => {
+    writeProjectSnapshot(id, file, loaded.fromBackup, !!loaded.primaryMissing, () => {
       getDb().prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, id)
     })
     return getProject(id)
@@ -668,10 +812,10 @@ export function renameProjectAtVersion(
   name: string,
   expectedGraphVersion: number
 ): ProjectMeta | null {
-  return withProjectVersionLock(id, expectedGraphVersion, (file, fromBackup) => {
+  return withProjectVersionLock(id, expectedGraphVersion, (file, fromBackup, primaryMissing) => {
     const now = Date.now()
     file.meta = { ...file.meta, name, updatedAt: now, graphVersion: file.meta.graphVersion + 1 }
-    writeProjectSnapshot(id, file, fromBackup, () => {
+    writeProjectSnapshot(id, file, fromBackup, primaryMissing, () => {
       getDb()
         .prepare('UPDATE projects SET name=?,updated_at=?,last_operated_at=?,graph_version=? WHERE id=?')
         .run(name, now, now, file.meta.graphVersion, id)
@@ -684,16 +828,16 @@ export function renameProjectAtVersion(
 export function withProjectVersionLock<T>(
   id: string,
   expectedGraphVersion: number,
-  action: (file: ProjectFile, fromBackup: boolean) => T
+  action: (file: ProjectFile, fromBackup: boolean, primaryMissing: boolean) => T
 ): T | null {
   if (!getProject(id)) return null
   const release = acquireProjectWriteLock(id)
   try {
-    const loaded = readProjectSnapshot(id)
+    const loaded = readProjectSnapshot(id, 'mutation')
     if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
     if (loaded.file.meta.graphVersion !== expectedGraphVersion)
       throw new GraphVersionConflictError(expectedGraphVersion, loaded.file.meta.graphVersion)
-    return action(loaded.file, loaded.fromBackup)
+    return action(loaded.file, loaded.fromBackup, !!loaded.primaryMissing)
   } finally {
     release()
   }
@@ -834,8 +978,13 @@ export function withPinnedMethodProject<T>(
  * Pending batch journals still expose the correct side of their transaction.
  */
 export function inspectProjectForCompositeMutation(id: string): ProjectFile | null {
-  const snapshot = readProjectSnapshot(id)
-  return snapshot && !snapshot.fromBackup ? snapshot.file : null
+  try {
+    const snapshot = readProjectSnapshot(id, 'mutation')
+    return snapshot && !snapshot.fromBackup ? snapshot.file : null
+  } catch (error) {
+    if (error instanceof ProjectSaveStorageError) return null
+    throw error
+  }
 }
 
 /** The physical original, not openProject's fallback/reconciled view. Never
@@ -929,7 +1078,7 @@ export function saveProjectRestore(
     if (fromBackup) throw new ProjectSaveStorageError('read-snapshot', true, false, null)
     prepare(before)
     return saveProjectUnlocked(input, (expected) => {
-      const actual = readProjectSnapshot(input.id)
+      const actual = readProjectSnapshot(input.id, 'mutation')
       if (!actual || actual.fromBackup || actual.file.meta.graphVersion !== expected.meta.graphVersion)
         throw new ProjectSaveStorageError('update-db', false, false, null)
       verify(actual.file)
@@ -957,7 +1106,7 @@ export function saveProjectGraphBatch(
     for (const change of ordered) {
       if (original.has(change.id)) throw new Error('DUPLICATE_PROJECT_IN_BATCH')
       releases.push(acquireProjectWriteLock(change.id))
-      const loaded = readProjectSnapshot(change.id)
+      const loaded = readProjectSnapshot(change.id, 'mutation')
       if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
       if (loaded.file.meta.graphVersion !== change.expectedGraphVersion)
         throw new GraphVersionConflictError(change.expectedGraphVersion, loaded.file.meta.graphVersion)
@@ -1085,7 +1234,7 @@ function saveProjectUnlocked(input: {
   const meta = getProject(input.id)
   if (!meta) return null
 
-  const loaded = readProjectSnapshot(input.id)
+  const loaded = readProjectSnapshot(input.id, 'mutation')
   if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
   const file = loaded.file
 
@@ -1118,7 +1267,7 @@ function saveProjectUnlocked(input: {
 
   let committed = false
   try {
-    writeProjectSnapshot(input.id, file, loaded.fromBackup, () => {
+    writeProjectSnapshot(input.id, file, loaded.fromBackup, !!loaded.primaryMissing, () => {
       commitGraphIndex(input.id, now, nextVersion, rebindings, token, verify ? () => verify(file) : undefined)
     })
     committed = true
@@ -1145,7 +1294,7 @@ export async function saveProjectAsync(input: {
     const meta = getProject(input.id)
     if (!meta) return null
 
-    const loaded = readProjectSnapshot(input.id)
+    const loaded = readProjectSnapshot(input.id, 'mutation')
     if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
     const file = loaded.file
 
@@ -1176,7 +1325,7 @@ export async function saveProjectAsync(input: {
 
     let committed = false
     try {
-      await writeProjectSnapshotAsync(input.id, file, loaded.fromBackup, () => {
+      await writeProjectSnapshotAsync(input.id, file, loaded.fromBackup, !!loaded.primaryMissing, () => {
         commitGraphIndex(input.id, now, nextVersion, rebindings, token)
       })
       committed = true
