@@ -60,6 +60,64 @@ const path = require('node:path')
     assert.ok(await page.evaluate(() => window.__canvasEditor.getShape('shape:reference-5')))
     await page.keyboard.press('Control+z')
     await page.waitForFunction(() => document.querySelector('.reference-more')?.textContent === '+5')
+    await page.mouse.move(3, 3)
+    await more.press('Enter')
+    const first = page.locator('.reference-overflow-item').first()
+    await first.waitFor({ state: 'visible' })
+    // Hold only a zero-delay task scheduled by this keyboard activation. The pointer
+    // crosses the old item before the task is released, as it can on a busy renderer.
+    const itemBounds = await first.boundingBox()
+    assert.ok(itemBounds)
+    const release = await first.evaluateHandle(item => {
+      const originalSet = window.setTimeout
+      const originalClear = window.clearTimeout
+      const held = new Map()
+      let keyboardClick = false
+      const enter = event => {
+        if (event.detail === 0 && event.target === item) keyboardClick = true
+      }
+      const leave = () => { keyboardClick = false }
+      item.addEventListener('click', enter, true)
+      document.body.addEventListener('click', leave)
+      window.setTimeout = (callback, delay, ...args) => {
+        if (!keyboardClick || delay !== 0) return originalSet(callback, delay, ...args)
+        const id = originalSet(() => {}, 60000)
+        held.set(id, () => callback(...args))
+        return id
+      }
+      window.clearTimeout = id => {
+        held.delete(id)
+        originalClear(id)
+      }
+      return () => {
+        item.removeEventListener('click', enter, true)
+        document.body.removeEventListener('click', leave)
+        window.setTimeout = originalSet
+        window.clearTimeout = originalClear
+        for (const [id, run] of held) { originalClear(id); run() }
+        held.clear()
+      }
+    })
+    try {
+      await first.press('Enter')
+      await page.mouse.move(itemBounds.x + itemBounds.width / 2, itemBounds.y + itemBounds.height / 2)
+    } finally {
+      await release.evaluate(unblock => unblock())
+      await release.dispose()
+    }
+    const removeAction = page.locator('.reference-fullview').getByRole('button', { name: '取消引用' })
+    await removeAction.waitFor()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '取消引用')
+    await page.keyboard.press('Escape')
+    await page.mouse.move(3, 3)
+    const priorFocus = await page.evaluateHandle(() => document.activeElement)
+    await more.hover()
+    await first.hover()
+    await removeAction.waitFor()
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    assert.equal(await priorFocus.evaluate(previous => document.activeElement === previous), true, '仅悬停预览不应抢夺焦点')
+    await priorFocus.dispose()
+    await page.keyboard.press('Escape')
     await page.evaluate(async()=>{
       const e=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       const {createEdge}=await import('/src/canvas/graph.ts')
