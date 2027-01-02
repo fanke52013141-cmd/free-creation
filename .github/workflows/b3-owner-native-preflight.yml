@@ -1,0 +1,99 @@
+# One-time internal source QA, single pair only; never on main/release branches.
+name: B3 owner QA native preflight
+on:
+  push:
+    branches:
+      - 'qa/native-owner-b0-*'
+permissions:
+  contents: read
+concurrency:
+  group: b3-native-owner-b0-single-host
+  cancel-in-progress: false
+jobs:
+  owner-preflight:
+    runs-on: windows-2025
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Validate frozen two-arm source lock
+        shell: pwsh
+        run: |
+          $lock=Get-Content -LiteralPath control/scripts/native-owner-b0/source-lock.json -Raw | ConvertFrom-Json
+          if($lock.A.sha -cne '8d0f539a5478c0d6162dbbdda1541f1dd8aa84f0' -or $lock.A.tree -cne '14210c10eaae8a8e0192e6893d3709c40d05be30' -or $lock.B.sha -cne 'a0963e2826850c3c62f061b1e2585c3a015e6ce2' -or $lock.B.tree -cne '5da5a2bdf9e82f89d14a5ffe8a24757f26f0664f'){throw 'LOCK_MISMATCH'}
+      - name: Check native interactive session and OS hardware before installs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'native-owner-b0-host-receipt'
+          New-Item -ItemType Directory $dir | Out-Null
+          $sid=(Get-Process -Id $PID).SessionId
+          $adapters=@(Get-CimInstance Win32_VideoController | ForEach-Object {
+            if($_.PNPDeviceID -match '^PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})' -and $_.Status -eq 'OK'){
+              @{vendorId=[Convert]::ToInt32($Matches[1],16);deviceId=[Convert]::ToInt32($Matches[2],16)}
+            }
+          })
+          $interactive=[Environment]::UserInteractive -and $sid -gt 0
+          $hardware=@($adapters|Where-Object{$_.vendorId -in @(0x10DE,0x1002,0x8086)}).Count -gt 0
+          $locked=Get-Content -LiteralPath control/scripts/native-owner-b0/source-lock.json -Raw | ConvertFrom-Json
+          $reason=if(-not $interactive){'NO_INTERACTIVE_SESSION'}elseif(-not $hardware){'NO_OS_HARDWARE_GPU'}else{'PREREQUISITE_ONLY'}
+          @{status=$reason;sessionId=$sid;interactiveSession=$interactive;adapterIds=$adapters;hardwarePrerequisite=$hardware;realElectronRuns=0;formalAcceptance=$false;source=$env:GITHUB_SHA;A=$locked.A;B=$locked.B;hosted=($env:RUNNER_ENVIRONMENT -ceq 'github-hosted')} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'host.json') -Encoding utf8NoBOM
+          if(-not $interactive -or -not $hardware){throw 'NATIVE_PRECHECK_HOST_UNSUITABLE'}
+      - uses: actions/checkout@v4
+        with:
+          ref: 8d0f539a5478c0d6162dbbdda1541f1dd8aa84f0
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a0963e2826850c3c62f061b1e2585c3a015e6ce2
+          path: candidate
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+          package_json_file: control/package.json
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin Node24
+        shell: pwsh
+        run: |
+          $node24=(Get-Command node.exe -ErrorAction Stop).Source
+          "CANVAS_V2_NODE24_PATH=$node24" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install exact lockfiles before isolated test
+        shell: pwsh
+        run: |
+          foreach($r in @('control','baseline','candidate')){
+            Push-Location -LiteralPath $r
+            try {
+              pnpm install --frozen-lockfile
+              if($LASTEXITCODE -ne 0){throw 'INSTALL_FAILED'}
+            }finally{Pop-Location}
+          }
+          Push-Location control
+          try {
+            pnpm exec playwright install chromium
+            if($LASTEXITCODE -ne 0){throw 'CHROMIUM_INSTALL_FAILED'}
+          }finally{Pop-Location}
+      - name: Isolated real Electron pair preflight
+        shell: pwsh
+        run: .\control\scripts\native-owner-b0\windows-preflight.ps1
+      - name: Upload allow-listed receipts only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b3-owner-native-preflight-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-owner-b0-host-receipt/
+            ${{ runner.temp }}/native-owner-b0-receipts/
+          if-no-files-found: warn
+          retention-days: 14
+
