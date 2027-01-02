@@ -4,8 +4,9 @@ dist
 out
 .DS_Store
 .eslintcache
-# ZCode 工具会话缓存（任务历史/日志），不随仓库分发。
+# 本地 Agent 会话缓存（任务历史/日志），不随仓库分发。
 .zcode/
+.workbuddy-ai/
 *.log*
 .docx_review/
 *.docx
@@ -17,19 +18,19 @@ backend/data/
 *.py[cod]
 # TypeScript 增量构建缓存：每次 verify 都会重画，跟踪它只会让工作树常脏。
 *.tsbuildinfo
-# 验收截图与脚本进仓库（artifacts/ 的历史约定），但成片体积不进。
-artifacts/*.mp4
+# 本地进程状态与可再生验收产物不入库。
+*.pid
 
 # SQLite 运行时临时文件：由打开数据库的进程现场生成，提交它们只会让工作树常脏。
 *.db-shm
 *.db-wal
 
-# 运行时用户数据和可再生 QA 产物不自动入库；现有审查基线保留。
+# 运行时用户数据和可再生 QA 产物不自动入库；保留已经版本化的审查脚本与证据。
 # 资源库资产（图片/素材）存于应用数据目录 canvas-studio/data/，不随 git 上传；详见 README「资源库数据与 Git 边界」。
 canvas-studio/data/
 artifacts/
 qa/
-qa-fixtures/
+# qa-fixtures/ 是受控、可重现测试使用的版本化夹具，不应整体忽略或移除。
 results/
 outputs/
 
