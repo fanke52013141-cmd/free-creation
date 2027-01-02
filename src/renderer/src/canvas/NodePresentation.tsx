@@ -3,6 +3,7 @@ import {
   Fragment,
   createContext,
   isValidElement,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -68,40 +69,27 @@ export function NodeIdentity({ children }: { children?: ReactNode }): React.JSX.
   }, [register])
   // 以真实可见性判断：display:none / visibility:hidden / 零尺寸都不算内容。
   // 同时监听尺寸变化——模型提示、连线警告等是条件渲染的，出现后要退回 flex 布局。
-  useLayoutEffect(() => {
+  const measure = useCallback(() => {
     const host = hostRef.current
     if (!host) return
-    const measure = (): void => {
-      const icon = host.querySelector(':scope > .node-standard-identity-icon')
-      const hasVisibleChild = Array.from(host.children).some((child) => {
-        if (child === icon) return false
-        const style = getComputedStyle(child)
-        if (style.display === 'none' || style.visibility === 'hidden') return false
-        const rect = child.getBoundingClientRect()
-        return rect.width > 0 && rect.height > 0
-      })
-      setIconOnly((previous) => (previous === !hasVisibleChild ? previous : !hasVisibleChild))
-    }
-    measure()
-  }, [children])
+    const icon = host.querySelector(':scope > .node-standard-identity-icon')
+    const hasVisibleChild = Array.from(host.children).some((child) => {
+      if (child === icon) return false
+      const style = getComputedStyle(child)
+      if (style.display === 'none' || style.visibility === 'hidden') return false
+      const rect = child.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0
+    })
+    setIconOnly(!hasVisibleChild)
+  }, [])
+  useLayoutEffect(measure, [children, measure])
   useEffect(() => {
     const host = hostRef.current
     if (!host || typeof ResizeObserver === 'undefined') return
-    const measure = (): void => {
-      const icon = host.querySelector(':scope > .node-standard-identity-icon')
-      const hasVisibleChild = Array.from(host.children).some((child) => {
-        if (child === icon) return false
-        const style = getComputedStyle(child)
-        if (style.display === 'none' || style.visibility === 'hidden') return false
-        const rect = child.getBoundingClientRect()
-        return rect.width > 0 && rect.height > 0
-      })
-      setIconOnly((previous) => (previous === !hasVisibleChild ? previous : !hasVisibleChild))
-    }
     const observer = new ResizeObserver(measure)
     observer.observe(host)
     return () => observer.disconnect()
-  }, [])
+  }, [measure])
   if (!context) return null
   return (
     <div

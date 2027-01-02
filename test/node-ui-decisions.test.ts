@@ -778,7 +778,7 @@ describe('v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体�
     expect(speech).not.toContain('volcCluster')
     const switchBackend = speech.slice(
       speech.indexOf('const switchBackend'),
-      speech.indexOf('const togglePlay')
+      speech.indexOf('const generate', speech.indexOf('const switchBackend'))
     )
     expect(switchBackend).toContain("voiceId: ''")
   })

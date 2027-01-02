@@ -4,7 +4,8 @@
 // 节点定位：输入音色描述 → 输出试听音频与可复用的音色 ID。
 // 音色 ID 同时以 out-json（voice.profile@1）暴露给下游语音合成节点，并在这里就地展示
 // 与复制，方便用户在没有连线时也能手动引用。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { ResultAudioPlayer } from './ResultAudioPlayer'
 import { stopEventPropagation, useEditor } from 'tldraw'
 import { mediaUrl, type NodeBodyProps } from '../../registry'
 import { selectedSuccessMediaResult } from '@shared/engine/deterministic-projections'
@@ -35,11 +36,9 @@ import {
 import {
   clearSelectedMediaHistory,
   InlineNoModelHint,
-  MediaFileActions,
   MediaResultGrid,
   removeMediaResultFromShape,
-  selectMediaResult,
-  useClickGuard
+  selectMediaResult
 } from './shared'
 import { parseNodeExtra } from '../../nodeValues'
 
@@ -52,7 +51,6 @@ function designedVoiceId(shape: NodeBodyProps['shape']): string {
 }
 
 export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JSX.Element {
-  const guard = useClickGuard()
   const editor = useEditor()
   const project = useAppStore((s) => s.currentProject)
   const providers = useGatewayStore((s) => s.providers)
@@ -62,7 +60,6 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
   const config = parseVoiceDesignConfig(readNodeConfig(shape))
   const [draft, setDraft] = useState(shape.props.text)
   const [busy, setBusy] = useState(false)
-  const [playing, setPlaying] = useState(false)
   const [resolvedBinding, setResolvedBinding] = useState<{
     featureKey: string
     selectedModelKey?: string
@@ -70,7 +67,6 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
     bindings: typeof bindings
     available: boolean
   }>()
-  const audioRef = useRef<HTMLAudioElement | null>(null)
   const featureKey = featureKeyOf(config, 'voice.design')
   const selectedModelKey = config.providerId && config.modelId
     ? `${config.providerId}::${config.modelId}`
@@ -138,22 +134,6 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
     if (!providersLoaded) void loadProviders()
   }, [providersLoaded, loadProviders])
 
-  useEffect(() => {
-    return () => {
-      audioRef.current?.pause()
-      if (audioRef.current) audioRef.current.src = ''
-      audioRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!audioRef.current) return
-    audioRef.current.pause()
-    audioRef.current.src = ''
-    audioRef.current = null
-    setPlaying(false)
-  }, [outputMediaPath])
-
   const updateConfig = (patch: Partial<VoiceDesignConfig>): void => {
     editor.updateShape({
       id: shape.id,
@@ -165,27 +145,6 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
   const updateText = (text: string): void => {
     if (text === shape.props.text) return
     editor.updateShape({ id: shape.id, type: 'node-card', props: { text } })
-  }
-
-  const togglePlay = (): void => {
-    if (!outputMediaPath) return
-    if (playing) {
-      audioRef.current?.pause()
-      setPlaying(false)
-      return
-    }
-    const el = audioRef.current
-    if (el) {
-      el.currentTime = 0
-      void el.play().then(() => setPlaying(true))
-      return
-    }
-    const created = new Audio(mediaUrl(outputMediaPath))
-    created.currentTime = 0
-    created.onended = () => setPlaying(false)
-    created.onpause = () => setPlaying(false)
-    audioRef.current = created
-    void created.play().then(() => setPlaying(true))
   }
 
   const generate = async (): Promise<void> => {
@@ -382,48 +341,12 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
 
       {hasOutput && (
         <>
-          <div
-            className="node-audio-player"
-            data-node-interactive="media-preview"
-            title="双击打开大窗播放器"
-            onPointerDown={guard.onPointerDown}
-            onDoubleClick={(e) =>
-              guard.onDoubleClick(e, () => {
-                if (playing) {
-                  audioRef.current?.pause()
-                  setPlaying(false)
-                }
-                openPreview({
-                  kind: 'audio',
-                  url: mediaUrl(outputMediaPath),
-                  title: shape.props.title
-                })
-              })
-            }
-          >
-            <div className={`audio-player-wave ${playing ? 'playing' : ''}`}>
-              {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-                <span key={i} style={{ animationDelay: `${i * 0.12}s` }} />
-              ))}
-            </div>
-            <div className="audio-player-info">
-              <span className="audio-player-name">{shape.props.title}</span>
-              <span className="audio-player-meta">试听音频 · {config.previewText.length} 字</span>
-            </div>
-            <div className="audio-player-actions">
-              <button
-                className="audio-play-btn"
-                onPointerDown={(e) => stopEventPropagation(e)}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  togglePlay()
-                }}
-              >
-                {playing ? '暂停' : '播放'}
-              </button>
-              <MediaFileActions shape={shape} />
-            </div>
-          </div>
+          <ResultAudioPlayer
+            shape={shape}
+            openPreview={openPreview}
+            path={outputMediaPath}
+            subtitle={`试听音频 · ${config.previewText.length} 字`}
+          />
           <MediaResultGrid
             shape={shape}
             kind="audio"
