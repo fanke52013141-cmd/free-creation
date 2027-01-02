@@ -1,35 +1,4 @@
 /* NODE_UI_STANDARD §19: 公共组件拥有几何，Body 只拥有业务内容。 */
-.node-io-example {
-  padding: 16px;
-  margin-top: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-.node-io-example h5 {
-  margin: 0 0 16px;
-  font-size: 15px;
-}
-.node-io-example-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.node-io-example pre {
-  margin: 8px 0 16px;
-  padding: 12px;
-  border-radius: 8px;
-  background: var(--bg);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  line-height: 1.7;
-  user-select: text;
-}
-.node-io-example p {
-  margin: 8px 0 16px;
-  line-height: 1.7;
-}
 .node-card.type-storyboard .node-standard-scroll {
   overflow-x: auto;
 }
