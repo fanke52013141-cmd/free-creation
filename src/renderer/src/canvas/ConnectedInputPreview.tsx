@@ -373,7 +373,14 @@ export function ConnectedInputPreview({
     keep()
     if (openTimer.current) clearTimeout(openTimer.current)
     const rect = anchor.getBoundingClientRect()
-    openTimer.current = setTimeout(() => setDetail({ anchor, key, rect, focusPanel }), delay)
+    // Explicit keyboard activation must not be superseded by a later hover timer.
+    const next = { anchor, key, rect, focusPanel }
+    if (focusPanel) {
+      openTimer.current = null
+      setDetail(next)
+    } else {
+      openTimer.current = setTimeout(() => setDetail(next), delay)
+    }
   }
   const focusDetail = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
     if (event.key !== 'Tab' || event.shiftKey || detail?.anchor !== event.currentTarget) return
