@@ -9,6 +9,7 @@
 | 路径 | 内容 |
 | --- | --- |
 | [external/](./external/) | 原仓外方案与审查报告（根目录 md、Agent-Flow 方案包、2026-11-22 审计、弹窗规范原始副本、L3 批次执行计划） |
+| [HISTORICAL_QA_CAPTURE_INDEX.md](./HISTORICAL_QA_CAPTURE_INDEX.md) | 三组历史 QA 截图的固定提交与恢复方法 |
 | [NODE_UI_STANDARD-history.md](./NODE_UI_STANDARD-history.md) | 节点 UI 标准 §13–§21 历史裁决（BL-31） |
 | [../canvas-agent-flow/archive/](../canvas-agent-flow/archive/) | Agent Flow 阶段交付/交接/审查文档（按 AGENT_FLOW_SPEC §20） |
 
